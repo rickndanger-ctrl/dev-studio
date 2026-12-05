@@ -1,5 +1,32 @@
 # Lessons
 
+## Recovery: optional readings must not stop message delivery
+
+Problem → A slow memory probe crashed the board, leaving an unattended Studio
+without a useful status display.
+Root cause → A subprocess timeout escaped the display code; a failed reading
+was also indistinguishable from zero available memory.
+Fix → Bound both memory commands, validate their replies, display unknown on
+failure, and supervise board and router processes. Test failure followed by a
+successful refresh and a child process restart.
+
+## Recovery: a pane is stronger evidence than a missing name
+
+Problem → Lost Herdr names blocked dispatch and made a restored team look dead.
+Root cause → Team liveness depended on names that Herdr may forget, while a
+resume command can fail after Studio has finished opening the workspace.
+Fix → Reconcile names against scoped pane identities, preserve uncertain live
+work, and check failed native resumes after attachment before starting the
+saved role afresh. Never guess between matching panes.
+
+## Recovery: fixtures must use the installed tool's actual error
+
+Problem → A passing recovery fixture initially used the wrong missing-session
+message and would not have matched the installed Codex error.
+Root cause → The test copied recalled wording before checking the installed CLI.
+Fix → Verify the actual error text and API shape, then test that message with the
+saved provider and session reference, including a terminal without command echo.
+
 Mistakes Claude made while working with the owner of this studio, and the rule that
 prevents each one. **Claude reads this file at the start of every session, before doing
 anything else.**

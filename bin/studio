@@ -95,8 +95,37 @@ ensure_server() {
 
 # Print the id of the workspace with this label, if it exists.
 find_workspace() {
-  hd workspace list 2>/dev/null | jq -r --arg l "$1" '
-    [.. | objects | select(.label? == $l or .name? == $l) | (.workspace_id // .id // empty)] | first // empty' 2>/dev/null
+  local inventory
+  inventory=$(hd workspace list 2>/dev/null) || return 1
+  printf '%s' "$inventory" | jq -r --arg l "$1" '
+    if (.result.workspaces | type) != "array" then error("invalid workspace inventory") else
+      [.result.workspaces[] | select(.label? == $l or .name? == $l) | (.workspace_id // .id // empty)] |
+      if length > 1 then error("ambiguous workspace label") else .[0] // empty end
+    end' 2>/dev/null
+}
+
+# A reused label must not redirect healing to a different saved team. Legacy
+# entries without bindings can still be reconciled by the scoped helper.
+workspace_bindings_match() { # selected workspace id
+  local kind file
+  for kind in peers team; do
+    file=$STUDIO_DIR/$kind.json
+    [ -f "$file" ] || continue
+    jq -e --arg ws "$1" --arg kind "$kind" '
+      def binding_matches:
+        type == "object" and
+        (if has("workspace_id") then .workspace_id == $ws else true end) and
+        (if has("pane_id") then
+           (.pane_id | type) == "string" and (.pane_id | startswith($ws + ":"))
+         else true end);
+      type == "object" and
+      (if $kind == "peers" then all(.[]; binding_matches)
+       else binding_matches and
+         ((if has("services") then .services else {} end) |
+           type == "object" and all(.[]; binding_matches))
+       end)' "$file" >/dev/null 2>&1 || return 1
+  done
+  return 0
 }
 
 new_workspace() { # label cwd [env] -> "workspace-id root-pane-id"
@@ -156,8 +185,9 @@ seal_write() { # name token
 # Remember each project that got seal files, so `studio stop` cleans exactly those.
 record_seal_project() {
   local list="$STUDIO_DATA/run/seal-projects"
-  mkdir -p "$STUDIO_DATA/run" && { grep -qxF "$PROJECT_DIR" "$list" 2>/dev/null || printf '%s\n' "$PROJECT_DIR" >> "$list"; } \
-    || die "Couldn't record the seal folder for $PROJECT_DIR, so stop could not clean it. The team was not started."
+  if ! mkdir -p "$STUDIO_DATA/run" || ! { grep -qxF "$PROJECT_DIR" "$list" 2>/dev/null || printf '%s\n' "$PROJECT_DIR" >> "$list"; }; then
+    die "Couldn't record the seal folder for $PROJECT_DIR, so stop could not clean it. The team was not started."
+  fi
 }
 
 # --- Agents --------------------------------------------------------------------
@@ -295,7 +325,7 @@ codex_writable_grants() { # real-project studio-dir name
 # It never sends messages: the router relays its verdict. kind model name brief -> command
 reviewer_cmd() {
   if [ "$1" = codex ]; then
-    printf 'cd %s && codex -m %s --sandbox read-only %s' "$(printf %q "$PROJECT_DIR")" "$2" \
+    printf 'cd %s && codex -m %s --sandbox read-only%s -c check_for_update_on_startup=false %s' "$(printf %q "$PROJECT_DIR")" "$2" "${CODEX_NO_DAEMON:-}" \
       "$(printf %q "You are $3. Read $4 now and follow it as your role for this whole session. Then say which role you have and wait.")"
   else
     printf 'claude --name %s --model %s --permission-mode plan --settings %s --append-system-prompt-file %s' \
@@ -356,21 +386,43 @@ start_agent() {
       fi
       adds="$adds$(codex_writable_grants "$real_project" "$STUDIO_DIR" "$name")"
     fi
-    cmd="cd $(printf %q "$dir") && codex -m $model $sandbox$adds $(printf %q "You are $name. Read $brief now and follow it as your role for this whole session. Then say which role you have and wait.")"
+    cmd="cd $(printf %q "$dir") && codex -m $model $sandbox$adds${CODEX_NO_DAEMON:-} -c check_for_update_on_startup=false $(printf %q "You are $name. Read $brief now and follow it as your role for this whole session. Then say which role you have and wait.")"
   else
     cmd="claude --name $name --model $model"
     [ -n "$worktree" ] && cmd="$cmd --worktree $worktree"
     cmd="$cmd --settings $(printf %q "$STUDIO_HOME/settings/peer.json")"
     cmd="$cmd --append-system-prompt-file $(printf %q "$brief")"
   fi
+  record_agent_launch "$name" "$pane" "$label" "$cmd" || die "Couldn't save the launch binding for $name."
   hd pane rename "$pane" "$label" >/dev/null 2>&1 || true
-  hd pane run "$pane" "$cmd" >/dev/null
+  hd pane run "$pane" "$cmd" >/dev/null || die "Herdr rejected the command for $name; the partial workspace was preserved."
   name_agent "$pane" "$name"
 }
 
 start_pane_cmd() { # pane label command
+  record_service_launch "$2" "$1" "$2" "$3" || die "Couldn't save the launch binding for $2."
   hd pane rename "$1" "$2" >/dev/null 2>&1 || true
-  hd pane run "$1" "$3" >/dev/null
+  hd pane run "$1" "$3" >/dev/null || die "Herdr rejected the command for $2; the partial workspace was preserved."
+}
+
+# Save exact role commands and pane provenance before starting them. These commands
+# contain no seals (those remain in the pane environment or private seal files).
+record_agent_launch() { # name pane label command
+  local tmp
+  tmp=$(mktemp "$STUDIO_DIR/.peers.XXXXXX") || return 1
+  if jq --arg n "$1" --arg p "$2" --arg w "${2%%:*}" --arg l "$3" --arg c "$4" \
+    '.[$n] += {pane_id:$p, workspace_id:$w, pane_label:$l, launch_command:$c}' "$STUDIO_DIR/peers.json" > "$tmp"; then
+    mv "$tmp" "$STUDIO_DIR/peers.json"
+  else rm -f "$tmp"; return 1; fi
+}
+
+record_service_launch() { # name pane label command
+  local tmp key=${1%% *}
+  tmp=$(mktemp "$STUDIO_DIR/.team.XXXXXX") || return 1
+  if jq --arg n "$key" --arg p "$2" --arg w "${2%%:*}" --arg l "$3" --arg c "$4" \
+    '.services[$n] = {pane_id:$p, workspace_id:$w, pane_label:$l, launch_command:$c}' "$STUDIO_DIR/team.json" > "$tmp"; then
+    mv "$tmp" "$STUDIO_DIR/team.json"
+  else rm -f "$tmp"; return 1; fi
 }
 
 # --- Kinds: which CLI each role runs ------------------------------------------------
@@ -534,10 +586,10 @@ layout() {
   ws=$1; team=$2
   hd tab rename "$ws:t1" team >/dev/null 2>&1 || true
   board=$(new_tab "$ws" board "$PROJECT_DIR")
-  start_pane_cmd "$board" "board" "$(printf %q "$STUDIO_HOME/bin/studio") board $(printf %q "$PROJECT_DIR")"
   issue_seal "$PROJECT_SLUG-main" "$KIND_MAIN"
   col=$(split "$team" right 0.45 "$PROJECT_DIR" "$SEAL_ENV")
   write_peers
+  start_pane_cmd "$board" "board" "$(printf %q "$STUDIO_HOME/bin/studio") board $(printf %q "$PROJECT_DIR")"
   start_agent "$team" "architect · $ARCH_M · $KIND_ARCH" architect "$PROJECT_SLUG-architect" "$ARCH_M" "$KIND_ARCH"
   start_agent "$col" "main · $MAIN_M · $KIND_MAIN" main "$PROJECT_SLUG-main" "$MAIN_M" "$KIND_MAIN"
   pane=$col
@@ -613,9 +665,11 @@ prepare_studio_dir() {
   fi
 }
 
-# Is at least the architect of this project's team a live agent in Herdr?
-team_is_live() {
-  hd agent list 2>/dev/null | jq -e --arg n "$PROJECT_SLUG-architect" '[.result.agents[]? | select(.name == $n)] | length > 0' >/dev/null 2>&1
+# Repair only verified roster identities and recorded service shells. Missing
+# names can mean native restore is still pending, so never close that workspace.
+heal_team() {
+  "$PYTHON" "$STUDIO_HOME/lib/agent_recovery.py" --herdr "$(herdr_cli_cmd)" --studio "$STUDIO_DIR" --services >/dev/null 2>&1 || true
+  "$PYTHON" "$STUDIO_HOME/lib/team_heal.py" --herdr "$(herdr_cli_cmd)" --studio "$STUDIO_DIR"
 }
 
 # Picking a project in the studio is the owner's trust decision for it. Record it
@@ -756,11 +810,11 @@ cmd_up() {
       --claude) AGENT_KIND=claude ;;
       --router) expect=router ;;
       --router=*) ROUTER=${a#--router=} ;;
-      --architect-kind) expect=architect-kind ;;
+      --architect-kind) expect='architect-kind' ;;
       --architect-kind=*) arg_arch=${a#--architect-kind=} ;;
-      --main-kind) expect=main-kind ;;
+      --main-kind) expect='main-kind' ;;
       --main-kind=*) arg_main=${a#--main-kind=} ;;
-      --worker-kind) expect=worker-kind ;;
+      --worker-kind) expect='worker-kind' ;;
       --worker-kind=*) arg_worker=${a#--worker-kind=} ;;
       --workers-mixed) mixed=1 ;;
       --reviewer) expect=reviewer ;;
@@ -797,6 +851,10 @@ cmd_up() {
     command -v "$k" >/dev/null 2>&1 || die "$k isn't installed."
   done
   [ "$REVIEWER" = none ] || command -v "$REVIEWER" >/dev/null 2>&1 || die "$REVIEWER isn't installed."
+  CODEX_NO_DAEMON=''
+  if team_uses codex && codex --help 2>/dev/null | grep -q -- '--no-daemon'; then
+    CODEX_NO_DAEMON=' --no-daemon'
+  fi
   command -v "$HERDR" >/dev/null 2>&1 || die "Herdr isn't installed. Run: brew install herdr"
   command -v jq >/dev/null 2>&1 || die "jq isn't installed. Run: brew install jq"
 
@@ -817,17 +875,14 @@ cmd_up() {
 
   ensure_server
   local ws
-  ws=$(find_workspace "$WS_LABEL")
-  # After a Herdr restart the workspace comes back with empty shells and no
-  # agents. A space whose team is not live gets rebuilt, not reopened.
-  if [ -n "$ws" ] && ! team_is_live; then
-    warn "The $PROJECT_SLUG space is there but its agents are gone; rebuilding the team."
-    hd workspace close "$ws" >/dev/null 2>&1 || true
-    sleep 1
-    ws=''
-  fi
+  ws=$(find_workspace "$WS_LABEL") || die "Couldn't uniquely identify the $PROJECT_SLUG workspace; existing panes were preserved."
   if [ -n "$ws" ]; then
-    ok "The $PROJECT_SLUG team ($(team_suffix)) is already at work. Opening it…"
+    workspace_bindings_match "$ws" || die "The selected workspace doesn't match the saved $PROJECT_SLUG bindings; existing panes were preserved."
+    if heal_team >/dev/null; then
+      ok "The $PROJECT_SLUG team ($(team_suffix)) is ready. Opening it…"
+    else
+      warn "Some $PROJECT_SLUG roles are unverified or still restoring; preserving their panes."
+    fi
   else
     say "Assembling the ${C_BOLD}$PROJECT_SLUG${C_RESET} team: ${C_BOLD}$(team_suffix)${C_RESET}, router ${C_BOLD}$ROUTER${C_RESET}…"
     fit_workers
@@ -845,12 +900,18 @@ cmd_up() {
 }
 
 cmd_board() {
-  local dir=${1:-$LAST_PROJECT}
+  local dir=${1:-$LAST_PROJECT} rc
   [ -n "$dir" ] || die "Which project? studio board /path/to/project"
   set_project "$dir"; load_team
   # shellcheck disable=SC2086
-  exec "$PYTHON" "$STUDIO_HOME/ui/board.py" --studio "$STUDIO_DIR" --herdr "$(herdr_cli_cmd)" --kind "$(team_suffix)" \
+  while :; do
+  "$PYTHON" "$STUDIO_HOME/ui/board.py" --studio "$STUDIO_DIR" --herdr "$(herdr_cli_cmd)" --kind "$(team_suffix)" \
     --kinds "$(kinds_arg)" --arch-model "$ARCH_M" --main-model "$MAIN_M" --worker-model "$WORKER_M" ${STUDIO_BOARD_ONCE:+--once}
+    rc=$?
+    [ "${STUDIO_BOARD_ONCE:-0}" = 1 ] && return "$rc"
+    printf '%s board exited (rc=%s); restarting in 2s. Ctrl-C to stop.\n' "$(date '+%H:%M:%S')" "$rc"
+    sleep 2
+  done
 }
 
 # studio status [project]: who is on the team, and which CLI each one runs.
@@ -858,6 +919,9 @@ cmd_status() {
   local dir=${1:-$LAST_PROJECT} n=1 k
   [ -n "$dir" ] || die "Which project? studio status /path/to/project"
   set_project "$dir"; load_team
+  if ! heal_team; then
+    warn "Some roles are unverified or offline; their panes were preserved."
+  fi
   printf '%s team (%s), router %s\n' "$PROJECT_SLUG" "$(team_suffix)" "$ROUTER"
   printf '  %-12s %-7s %s\n' architect "$KIND_ARCH" "$ARCH_M"
   printf '  %-12s %-7s %s\n' main "$KIND_MAIN" "$MAIN_M"
@@ -1014,7 +1078,8 @@ cmd_review() {
     ok "Told the architect: REVIEW $commit: TIMEOUT"
     return 0
   fi
-  trap "review_unlock '$lock'" EXIT
+  REVIEW_LOCK_DIR=$lock
+  trap 'review_unlock "$REVIEW_LOCK_DIR"' EXIT
   # The stat summary says which files moved. The nonce
   # ties this request to its own verdict, so an old verdict still on screen is never taken.
   stat=$(git -C "$PROJECT_DIR" show --stat --format= "$rev" 2>/dev/null | tail -n 25 | tr '\n' ';')

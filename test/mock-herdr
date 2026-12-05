@@ -16,11 +16,12 @@ count() { grep -c "^$1 " "$MOCK_STATE" 2>/dev/null || true; }
 
 case "$1 ${2:-}" in
   "workspace list")
-    jq -n --rawfile s "$MOCK_STATE" '{result: {workspaces: [$s | split("\n")[] | select(startswith("ws ")) | split(" ") | {workspace_id: .[1], label: .[2]}]}}' ;;
+    jq -n --rawfile s "$MOCK_STATE" '{result: {workspaces: [$s | split("\n")[] | select(startswith("workspace-json ")) | ltrimstr("workspace-json ") | fromjson]}}' ;;
   "workspace create")
     n=$(( $(count ws) + 1 )); label=''
     while [ $# -gt 0 ]; do [ "$1" = --label ] && label=$2; shift; done
     echo "ws w$n $label" >> "$MOCK_STATE"; echo "pane w$n:p1" >> "$MOCK_STATE"
+    printf 'workspace-json %s\n' "$(jq -nc --arg w "w$n" --arg l "$label" '{workspace_id:$w,label:$l}')" >> "$MOCK_STATE"
     jq -n --arg w "w$n" --arg l "$label" '{result: {workspace: {workspace_id: $w, label: $l}, tab: {tab_id: ($w + ":t1")}, root_pane: {pane_id: ($w + ":p1")}}}' ;;
   "tab create")
     ws=''; while [ $# -gt 0 ]; do [ "$1" = --workspace ] && ws=$2; shift; done
@@ -31,12 +32,50 @@ case "$1 ${2:-}" in
     ws=${3%%:*}; n=$(( $(grep -c "^pane $ws:" "$MOCK_STATE") + 1 ))
     echo "pane $ws:p$n" >> "$MOCK_STATE"
     jq -n --arg p "$ws:p$n" '{result: {pane: {pane_id: $p}}}' ;;
+  "pane rename")
+    printf 'label-json %s\n' "$(jq -nc --arg p "$3" --arg l "$4" '{pane_id:$p,label:$l}')" >> "$MOCK_STATE"
+    echo '{"result":{}}' ;;
+  "pane run")
+    printf 'run-json %s\n' "$(jq -nc --arg p "$3" '{pane_id:$p}')" >> "$MOCK_STATE"
+    label=$(jq -nr --rawfile s "$MOCK_STATE" --arg p "$3" '[$s | split("\n")[] | select(startswith("label-json ")) | ltrimstr("label-json ") | fromjson | select(.pane_id == $p) | .label] | last // ""')
+    case "$label" in
+      *' · codex') kind=codex ;;
+      *' · claude') kind=claude ;;
+      *) kind='' ;;
+    esac
+    if [ -n "$kind" ]; then
+      printf 'agent-json %s\n' "$(jq -nc --arg p "$3" --arg k "$kind" '{pane_id:$p,agent:$k}')" >> "$MOCK_STATE"
+    fi
+    echo '{"result":{}}' ;;
+  "pane list"|"pane get")
+    jq -n --rawfile s "$MOCK_STATE" --arg selected "${3:-}" --arg mode "$2" '
+      [$s | split("\n")[] | select(startswith("label-json ")) | ltrimstr("label-json ") | fromjson] as $labels |
+      [$s | split("\n")[] | select(startswith("pane ")) | ltrimstr("pane ") |
+        . as $p | {pane_id:$p, workspace_id:($p | split(":")[0]), label:([$labels[] | select(.pane_id == $p) | .label] | last // "")}] as $panes |
+      if $mode == "get" then {result:{pane:([$panes[] | select(.pane_id == $selected)] | first)}}
+      else {result:{panes:$panes}} end' ;;
+  "pane process-info")
+    pane=''; while [ $# -gt 0 ]; do [ "$1" = --pane ] && pane=$2; shift; done
+    running=$(jq -nr --rawfile s "$MOCK_STATE" --arg p "$pane" '[$s | split("\n")[] | select(startswith("run-json ")) | ltrimstr("run-json ") | fromjson | select(.pane_id == $p)] | length')
+    if [ "${MOCK_NO_AGENTS:-0}" = 1 ] || [ "$running" = 0 ]; then
+      jq -n --arg p "$pane" '{result:{process_info:{pane_id:$p,shell_pid:123,foreground_process_group_id:123,foreground_processes:[{pid:123,name:"zsh"}]}}}'
+    else
+      jq -n --arg p "$pane" '{result:{process_info:{pane_id:$p,shell_pid:123,foreground_process_group_id:456,foreground_processes:[{pid:456,name:"agent"}]}}}'
+    fi ;;
+  "pane read") echo '' ;;
   "agent list")
-    # MOCK_NO_AGENTS=1 plays a restored session: workspaces exist, no agents.
     [ "${MOCK_NO_AGENTS:-0}" = 1 ] && { echo '{"result":{"type":"agent_list","agents":[]}}'; exit 0; }
-    echo '{"id":"cli:agent:list","result":{"type":"agent_list","agents":[{"agent":"claude","agent_status":"working","name":"omac-architect","pane_id":"w1:p2","workspace_id":"w1"},{"agent":"claude","agent_status":"blocked","name":"omac-main","pane_id":"w1:p4","workspace_id":"w1"},{"agent":"claude","agent_status":"idle","name":"omac-worker-1","pane_id":"w1:p5","workspace_id":"w1"},{"agent":"claude","agent_status":"done","pane_id":"w1:p6","workspace_id":"w1"}]}}' ;;
+    jq -n --rawfile s "$MOCK_STATE" --arg statuses "${MOCK_AGENT_STATUSES:-}" '
+      (try ($statuses | fromjson | if type == "object" then . else {} end) catch {}) as $statuses |
+      [$s | split("\n")[] | select(startswith("rename-json ")) | ltrimstr("rename-json ") | fromjson] as $names |
+      [$s | split("\n")[] | select(startswith("agent-json ")) | ltrimstr("agent-json ") | fromjson] | group_by(.pane_id) | map(last) |
+      {result:{type:"agent_list",agents:[.[] |
+        . as $a | {agent:$a.agent,agent_status:"idle",pane_id:$a.pane_id,workspace_id:($a.pane_id | split(":")[0])} +
+        ([$names[] | select(.pane_id == $a.pane_id) | {name:.name}] | last // {}) |
+        .agent_status = (if (.name != null and ($statuses[.name] | type) == "string") then $statuses[.name] else "idle" end)]}}' ;;
   "agent rename")
-    jq -n --arg p "$3" --arg n "$4" '{result: {type: "agent_info", agent: {agent: "claude", agent_status: "idle", name: $n, pane_id: $p}}}' ;;
+    printf 'rename-json %s\n' "$(jq -nc --arg p "$3" --arg n "$4" '{pane_id:$p,name:$n}')" >> "$MOCK_STATE"
+    jq -n --arg p "$3" --arg n "$4" '{result: {type: "agent_info", agent: {name: $n, pane_id: $p}}}' ;;
   "agent read")
     # Reviewer pane text: MOCK_PANE is what the pane shows. A prompt sent while MOCK_REPLY
     # is set makes the pane show that reply, as a reviewer's answer would.

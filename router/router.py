@@ -25,6 +25,10 @@ import urllib.error
 import urllib.request
 import uuid
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
+import team_heal
+from agent_recovery import recover_failed_codex, recover_services
+
 JEV_URL = os.environ.get("TYPESAFE_URL", "https://api.typesafe.ai/v1/systemone")
 JEV_MODEL = os.environ.get("JEV_MODEL", "jev-latest")
 CLEF_MODEL = os.environ.get("CLEF_MODEL", "jev-latest")
@@ -62,9 +66,15 @@ class Studio:
     def peers(self):
         try:
             with open(self.peers_file) as f:
-                return json.load(f)
+                peers = json.load(f)
         except (OSError, ValueError):
-            return {}
+            return None
+        if (not isinstance(peers, dict) or not peers or
+                any(not isinstance(name, str) or not name or not isinstance(peer, dict)
+                    or not isinstance(peer.get("role", ""), str)
+                    for name, peer in peers.items())):
+            return None
+        return peers
 
     def write_log(self, row):
         row.setdefault("t", now())
@@ -480,7 +490,7 @@ def retry_key(msg):
     return hashlib.sha256(json.dumps([msg["from"], msg["to"], msg["text"]]).encode()).hexdigest()
 
 
-def process(s, herdr, path, peers, tokens):
+def process(s, herdr, path, peers, tokens, live_table=None):
     with open(path) as f:
         msg = json.load(f)
     if not valid_message(msg):
@@ -520,7 +530,11 @@ def process(s, herdr, path, peers, tokens):
     for peer in decision["to"]:
         if peer == msg["from"] or peer in done:
             continue     # a peer that already has this message is not prompted with it again
-        status, code = deliver(herdr, peer, msg["from"], decision["note"], verified)
+        if live_table is not None and peer not in live_table:
+            status, code = "held", "unverified identity"
+        else:
+            target = live_table[peer]["pane"] if live_table is not None else peer
+            status, code = deliver(herdr, target, msg["from"], decision["note"], verified)
         s.write_log({"kind": status, "id": msg["id"], "from": msg["from"], "to": peer, "code": code})
         if status != "delivered":
             outcome = status
@@ -557,14 +571,32 @@ def cmd_daemon(a):
     s.write_log({"kind": "start", "router": ROUTER, "pid": os.getpid()})
     print("studio router · %s · watching %s" % (ROUTER, s.outbox), flush=True)
     last_health = now()
+    last_recovery = 0.0
     handled = 0
+    invalid_roster = False
     if not (tokens_from_env() or tokens_from_seals(s.dir)):
         s.write_log({"kind": "warn", "note": "no tokens (STUDIO_TOKENS or seals): every message will show as UNVERIFIED"})
     while True:
+        peers = s.peers()
+        if peers is None:
+            if not invalid_roster:
+                s.write_log({"kind": "warn", "note": "invalid or unavailable roster; retaining outbox"})
+                invalid_roster = True
+            if a.once:
+                return
+            time.sleep(float(a.interval))
+            continue
+        if invalid_roster:
+            s.write_log({"kind": "info", "note": "roster restored; processing outbox"})
+            invalid_roster = False
         # Claude roles' tokens come from the router's environment, codex roles' from their seal files.
         tokens = dict(tokens_from_env(), **tokens_from_seals(s.dir))
-        peers = s.peers()
-        table = agent_table(a.herdr)
+        observed = team_heal.recover(a.herdr, peers, studio_dir=s.dir)
+        if observed is not None and time.monotonic() - last_recovery >= 30:
+            recover_services(a.herdr, s.dir)
+            recover_failed_codex(a.herdr, s.dir)
+            last_recovery = time.monotonic()
+        table = observed or {}
         statuses = {n: t["status"] for n, t in table.items()}
         for n in peers:
             peers[n]["status"] = statuses.get(n, "offline")
@@ -577,7 +609,7 @@ def cmd_daemon(a):
                 with open(path) as f:
                     if json.load(f).get("retry_at", 0) > now():
                         continue
-                process(s, a.herdr, path, peers, tokens)
+                process(s, a.herdr, path, peers, tokens, table)
                 handled += 1
             except Exception as e:  # one bad file must never take the router down
                 s.write_log({"kind": "error", "file": name, "error": "%s: %s" % (type(e).__name__, str(e)[:200])})
@@ -596,7 +628,10 @@ def cmd_daemon(a):
 def cmd_ask(a):
     s = Studio(a.studio)
     msg = {"id": "dry", "t": now(), "from": a.sender, "to": a.to.lstrip("@"), "text": a.text or sys.stdin.read()}
-    decision, ev = judge(msg, s.peers(), router=effective_router(s.dir))
+    peers = s.peers()
+    if peers is None:
+        raise SystemExit("studio router: roster is invalid or unavailable")
+    decision, ev = judge(msg, peers, router=effective_router(s.dir))
     print(json.dumps({"decision": decision, "evidence": ev}, indent=2))
 
 

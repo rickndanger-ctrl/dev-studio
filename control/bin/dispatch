@@ -12,23 +12,29 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 CFG="$HERE/../lib/re_studio_config.py"
 t="$1"; f="$2"
-B=$(base64 -w0 < "$f")
+B=$(python3 -c 'import base64,sys; sys.stdout.write(base64.b64encode(sys.stdin.buffer.read()).decode("ascii"))' < "$f")
 title=$(head -1 "$f" | cut -c1-70)
 SESSION=$(python3 "$CFG" get herdr_session)
 arch=$(python3 "$CFG" field "$t" architect 2>/dev/null || true)
 role=$(python3 "$CFG" field "$t" role 2>/dev/null || true)
 if [ -z "$arch" ] && [ "$role" = "hub" ]; then
-  arch=$(herdr --session "$SESSION" agent list 2>/dev/null | python3 -c "import json,sys;a=[x['name'] for x in json.load(sys.stdin)['result']['agents'] if str(x.get('name','')).endswith('architect')];print(a[0] if a else '')" || true)
+  hubproj=$(python3 "$CFG" field "$t" project 2>/dev/null || true)
+  if [ -n "$hubproj" ]; then arch=$(python3 "$HERE/../lib/herdr_target.py" --architect "$hubproj") || arch=""; fi
 fi
 [ -n "$arch" ] || { echo "no architect for $t (set it in the machine config, or start one on the laptop)" >&2; exit 1; }
+helper=$(cat "$HERE/../lib/team_heal.py")
 if [ "$role" = "hub" ]; then
-  herdr --session "$SESSION" agent prompt "$arch" "$(cat "$f")" >/dev/null && echo "dispatched to $arch (laptop)"
+  hubproj=$(python3 "$CFG" field "$t" project)
+  target=$(python3 "$HERE/../lib/herdr_target.py" "$SESSION" "$arch" "$hubproj" "$helper") || { echo "architect identity unavailable or ambiguous" >&2; exit 1; }
+  herdr --session "$SESSION" agent prompt "$target" "$(cat "$f")" >/dev/null && echo "dispatched to $arch (laptop)"
 else
   DIRS=$(python3 "$CFG" studio-dirs "$t")
   [ -n "$DIRS" ] || DIRS="''"
   RP=$(python3 "$CFG" remote-path)
+  resolver=$(cat "$HERE/../lib/herdr_target.py")
+  decoder='import base64,sys; sys.stdout.buffer.write(base64.b64decode(sys.argv[1], validate=True))'
   # shellcheck disable=SC2016
-  REMOTE=$(printf 'export PATH=%s:$PATH\nfor d in %s; do\n  case $d in "~"/*) d=$HOME/${d#"~/"};; esac\n  if [ -d "$d" ]; then cd "$d"; break; fi\ndone\nP=$(echo %s | base64 -d)\nherdr --session %s agent prompt %s "$P" >/dev/null && echo "dispatched to %s (%s)"\n' "$RP" "$DIRS" "$B" "$SESSION" "$arch" "$arch" "$t")
+  REMOTE=$(printf 'export PATH=%s:$PATH\nfound_project=0\nfor d in %s; do\n  case $d in "~"/*) d=$HOME/${d#"~/"};; esac\n  if [ -d "$d" ]; then cd "$d" || exit 1; found_project=1; break; fi\ndone\n[ "$found_project" = 1 ] || { echo "no configured project directory exists" >&2; exit 1; }\nP=$(python3 -c %q %q) || exit 1\nT=$(python3 -c %q %q %q . %q) || exit 1\nherdr --session %s agent prompt "$T" "$P" >/dev/null && echo "dispatched to %s (%s)"\n' "$RP" "$DIRS" "$decoder" "$B" "$resolver" "$SESSION" "$arch" "$helper" "$SESSION" "$arch" "$t")
   if [ "${DISPATCH_SHOW:-}" = 1 ]; then
     printf '%s\n' "$REMOTE"
     exit 0

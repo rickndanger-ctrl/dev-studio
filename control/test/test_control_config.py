@@ -224,8 +224,18 @@ class DispatchTest(ConfigCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("export PATH=$HOME/bin:/usr/local/bin:$PATH", r.stdout)
         self.assertIn("for d in '~/Work/example-studio' '~/Labs'; do", r.stdout)
-        self.assertIn("agent prompt example-architect", r.stdout)
+        self.assertIn("agent prompt \"$T\"", r.stdout)
+        self.assertIn("example-studio example-architect .", r.stdout)
         self.assertNotIn("/opt/homebrew", r.stdout)
+
+    def test_missing_remote_directories_do_not_use_current_directory(self):
+        self.write_config(studio_dirs=[os.path.join(self.tmp, 'missing')])
+        shown = self.show('studio-a')
+        self.assertEqual(shown.returncode, 0, shown.stderr)
+        result = subprocess.run(['/bin/bash', '-c', shown.stdout], cwd=self.tmp,
+                                env=dict(os.environ, HOME=self.tmp), capture_output=True, text=True, timeout=10)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('no configured project directory exists', result.stderr)
 
     def test_a_machine_without_an_architect_is_refused(self):
         self.write_config()

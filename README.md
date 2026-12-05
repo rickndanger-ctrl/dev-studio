@@ -19,6 +19,10 @@ The team follows the cross-session blueprint, *Opus architects Â· Haiku relays Â
 
 `studio up --codex` builds the same team with Codex instead of Claude Code.
 
+Studio repairs lost agent names, keeps failed memory readings from stopping the
+board, and recovers missing Codex sessions. See [recovery defaults](docs/SELF-HEALING.md)
+for the safety checks and validation commands.
+
 **Codex sandbox grants.** A codex role can write to only what its sandbox allows, so the Studio
 opens exactly these folders to it, nothing else:
 
