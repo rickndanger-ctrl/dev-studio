@@ -533,7 +533,11 @@ def process(s, herdr, path, peers, tokens, live_table=None):
         if live_table is not None and peer not in live_table:
             status, code = "held", "unverified identity"
         else:
-            target = live_table[peer]["pane"] if live_table is not None else peer
+            # Signed verdict relays retain the review workflow's named target,
+            # only after the destination passes the same live identity guard.
+            target = peer
+            if live_table is not None and not (verified and sender_role.startswith("reviewer")):
+                target = live_table[peer]["pane"]
             status, code = deliver(herdr, target, msg["from"], decision["note"], verified)
         s.write_log({"kind": status, "id": msg["id"], "from": msg["from"], "to": peer, "code": code})
         if status != "delivered":

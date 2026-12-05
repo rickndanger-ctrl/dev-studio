@@ -1,5 +1,15 @@
 # Lessons
 
+## Routing: preserve the reviewer's named delivery contract
+
+Problem → The Linux suite found that a verified reviewer verdict no longer used
+the architect's name as its delivery target.
+Root cause → General pane-based routing also changed the established reviewer
+relay path, while the end-to-end test still required named delivery.
+Fix → Keep the live destination identity check, then deliver verified configured
+reviewer relays by name. Test that missing destinations stay queued and unsigned
+reviewer or ordinary worker messages retain their existing pane-based behavior.
+
 ## Recovery: optional readings must not stop message delivery
 
 Problem → A slow memory probe crashed the board, leaving an unattended Studio

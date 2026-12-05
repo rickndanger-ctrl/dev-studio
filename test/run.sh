@@ -558,7 +558,7 @@ check "a hand review gets a verdict from the reviewer" test "$(relays_then CHANG
 check "a hand review uses the job note kept for the commit" has "change review-me.txt only, keep it one line"
 : > "$MOCK_LOG"
 STUDIO_TOKENS=$RV_TOKENS STUDIO_ROUTER_ONCE=1 "$ROOT/bin/studio" router "$PROJECT" >/dev/null 2>&1 || true
-check "the hand review's relay is verified as from the reviewer" has "agent prompt $(peer_pane omac-architect) [studio relay · from @omac-reviewer] REVIEW $COMMIT: CHANGES"
+check "the hand review's relay is verified as from the reviewer" has "agent prompt omac-architect [studio relay · from @omac-reviewer] REVIEW $COMMIT: CHANGES"
 check "and it is not marked UNVERIFIED"      sh -c "! grep -q 'from @omac-reviewer, UNVERIFIED' '$MOCK_LOG'"
 echo "Reviewer: studio review checks its input and always relays a verdict"
 # These run the review the way the router's child does; a typed review only asks the router.
@@ -695,7 +695,7 @@ check "a second request after a finished review starts again" python3 "$T/review
 check "a held broadcast retries only the held peer" python3 "$ROOT/test/test_router_retry.py"
 
 echo "Self-healing: names, memory readings, launch defaults, service restarts and lost sessions"
-for suite in test_team_heal.py test_board_resilience.py test_studio_launch.py test_agent_recovery.py test_router_roster.py; do
+for suite in test_team_heal.py test_board_resilience.py test_studio_launch.py test_agent_recovery.py test_router_roster.py test_reviewer_relay.py; do
   check "self-healing: $suite" python3 -W error -m unittest discover -s "$ROOT/test" -p "$suite"
 done
 
