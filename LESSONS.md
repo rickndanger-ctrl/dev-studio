@@ -111,3 +111,15 @@ because `git log -1` on Mini 2 showed a commit that was not mine.
 **Rule:** a folder that is a git repo on another machine is updated with `git pull`, never by
 copying a tree over it. Before any copy-deploy, check `git log -1` and `git status` on the
 target. And brace variables before a colon in zsh (`${ws}:t2`): `$ws:t2` is a history modifier.
+
+## 2026-12-05 — Running the test suite shut down the live studio
+**What happened:** `test/run.sh` mocked herdr and stubbed claude and codex, but not `launchctl`.
+`studio stop` and the web view call `launchctl bootout` for real, and launchd belongs to the user,
+not to the throwaway HOME the test uses. Starting the suite booted out the real herdr job, and the
+live studio went down 36 seconds later. I ran the suite without first checking what it could reach.
+
+**Rule:** before running a test suite for the first time on a machine with a live studio, list
+every command the code can reach that acts outside the sandbox (launchctl, osascript, open, pkill,
+sounds, brew) and put a logging stub for each first on PATH. Absolute paths skip PATH stubs, so
+grep for those too. The suite now fails if a stub is not first on PATH or if `studio stop` does not
+reach the stub.
