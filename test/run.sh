@@ -108,12 +108,12 @@ check "then builds the team"                  has "--label omac-claude"
 
 echo "Codex team"
 : > "$MOCK_STATE"; : > "$MOCK_LOG"
-STUDIO_FAKE_MEM_MB=8000 "$ROOT/bin/studio" up OMAC --no-attach --codex
+STUDIO_FAKE_MEM_MB=8000 "$ROOT/bin/studio" up OMAC --no-attach --architect-kind codex --main-kind codex --worker-kind codex
 check "workspace labelled omac-codex"        has "--label omac-codex"
 check "architect runs codex"                 has "codex -m gpt-6.1-sol"
 check "codex gets its role as first prompt"  has "omac-architect.md"
-check "agent kind remembered"                grep -q "AGENT_KIND=codex" "$STUDIO_CONF"
-check "team.json says codex"                 grep -q '"kind": *"codex"' "$PROJECT/.studio/team.json"
+check "role kinds are codex"                jq -e ".kinds.architect == \"codex\" and .kinds[\"worker-1\"] == \"codex\"" "$PROJECT/.studio/team.json"
+check "team.json says codex roles"           jq -e ".kinds.main == \"codex\"" "$PROJECT/.studio/team.json"
 # Codex's sandbox opens the outbox for every codex role.
 check "codex architect gets the outbox"      sh -c "grep -F 'omac-architect.md' '$MOCK_LOG' | grep -q -- '--add-dir [^ ]*/mail/outbox'"
 check "codex main gets the outbox"           sh -c "grep -F 'omac-main.md' '$MOCK_LOG' | grep -q -- '--add-dir [^ ]*/mail/outbox'"
@@ -239,7 +239,7 @@ echo "Paths with a space are quoted"
 mkdir -p "$HOME/Developer/Spaced Repo" && git -C "$HOME/Developer/Spaced Repo" init -q
 git -C "$HOME/Developer/Spaced Repo" -c user.name=test -c user.email=test@example.com commit -q --allow-empty -m "first commit"
 printf 'SOUNDS=0\n' > "$STUDIO_CONF"
-STUDIO_FAKE_MEM_MB=8000 "$ROOT/bin/studio" up "Spaced Repo" --no-attach --codex
+STUDIO_FAKE_MEM_MB=8000 "$ROOT/bin/studio" up "Spaced Repo" --no-attach --architect-kind codex --main-kind codex --worker-kind codex
 check "outbox path is shell-quoted"         grep -qF 'Spaced\ Repo/.studio/mail/outbox' "$MOCK_LOG"
 check "worker worktree path is shell-quoted" grep -qF 'Spaced\ Repo/.claude/worktrees/worker-1' "$MOCK_LOG"
 check "git paths are shell-quoted"          grep -qF 'Spaced\ Repo/.git/objects' "$MOCK_LOG"
@@ -251,7 +251,7 @@ git -C "$T/real/Linked-Repo" -c user.name=test -c user.email=test@example.com co
 ln -s "$T/real/Linked-Repo" "$HOME/Developer/Linked"
 REAL=$(cd "$T/real/Linked-Repo" && pwd -P)
 printf 'SOUNDS=0\n' > "$STUDIO_CONF"
-STUDIO_FAKE_MEM_MB=8000 "$ROOT/bin/studio" up "$HOME/Developer/Linked" --no-attach --codex
+STUDIO_FAKE_MEM_MB=8000 "$ROOT/bin/studio" up "$HOME/Developer/Linked" --no-attach --architect-kind codex --main-kind codex --worker-kind codex
 check "outbox grant uses the real path"      grep -qF -- "--add-dir $REAL/.studio/mail/outbox" "$MOCK_LOG"
 check "no grant uses the symlink path"       sh -c "! grep -qF -- '--add-dir $HOME/Developer/Linked' '$MOCK_LOG'"
 check "symlinked worker-1 gets its real grant list" test "$(add_dirs_of 'linked-worker-1.md')" = "$REAL/.studio/mail/outbox
@@ -267,11 +267,11 @@ TRAP_DIR=$HOME/Developer/Trap
 mkdir -p "$TRAP_DIR" && git -C "$TRAP_DIR" init -q
 git -C "$TRAP_DIR" -c user.name=test -c user.email=test@example.com commit -q --allow-empty -m "first commit"
 printf 'SOUNDS=0\n' > "$STUDIO_CONF"
-STUDIO_FAKE_MEM_MB=8000 "$ROOT/bin/studio" up "$TRAP_DIR" --no-attach --codex >/dev/null 2>&1
+STUDIO_FAKE_MEM_MB=8000 "$ROOT/bin/studio" up "$TRAP_DIR" --no-attach --architect-kind codex --main-kind codex --worker-kind codex >/dev/null 2>&1
 mkdir -p "$T/elsewhere"
 rm -rf "$TRAP_DIR/.studio/mail/outbox" && ln -s "$T/elsewhere" "$TRAP_DIR/.studio/mail/outbox"
 : > "$MOCK_STATE"; : > "$MOCK_LOG"
-trap_out=$(STUDIO_FAKE_MEM_MB=8000 "$ROOT/bin/studio" up "$TRAP_DIR" --no-attach --codex 2>&1)
+trap_out=$(STUDIO_FAKE_MEM_MB=8000 "$ROOT/bin/studio" up "$TRAP_DIR" --no-attach --architect-kind codex --main-kind codex --worker-kind codex 2>&1)
 check "warns that the outbox is not granted" grep -q "Not granting trap-architect the outbox" <<<"$trap_out"
 check "no grant points at the symlink target" sh -c "! grep -q -- 'elsewhere' '$MOCK_LOG'"
 check "codex still starts, without that grant" has "codex -m gpt-6.1-sol"
@@ -303,7 +303,7 @@ docs/../out
 .codex
 EOF
 printf 'SOUNDS=0\n' > "$STUDIO_CONF"
-writable_out=$(STUDIO_FAKE_MEM_MB=8000 "$ROOT/bin/studio" up OMAC --no-attach --codex 2>&1)
+writable_out=$(STUDIO_FAKE_MEM_MB=8000 "$ROOT/bin/studio" up OMAC --no-attach --architect-kind codex --main-kind codex --worker-kind codex 2>&1)
 check "listed docs folder granted by real path"  sh -c "grep -F 'omac-worker-1.md' '$MOCK_LOG' | grep -q -- '--add-dir $OMAC_REAL/docs'"
 check "listed out/renders granted"               sh -c "grep -F 'omac-worker-1.md' '$MOCK_LOG' | grep -q -- '--add-dir $OMAC_REAL/out/renders'"
 check "worker-2 gets the docs folder too"        sh -c "grep -F 'omac-worker-2.md' '$MOCK_LOG' | grep -q -- '--add-dir $OMAC_REAL/docs'"
@@ -338,7 +338,7 @@ check "no grant under any .git spelling"         sh -c "! grep -qi -- '--add-dir
 echo "No codex-writable file: workers keep only their base grants"
 : > "$MOCK_STATE"; : > "$MOCK_LOG"
 rm -f "$PROJECT/.studio/codex-writable"
-STUDIO_FAKE_MEM_MB=8000 "$ROOT/bin/studio" up OMAC --no-attach --codex >/dev/null 2>&1
+STUDIO_FAKE_MEM_MB=8000 "$ROOT/bin/studio" up OMAC --no-attach --architect-kind codex --main-kind codex --worker-kind codex >/dev/null 2>&1
 check "worker-1 has exactly its base grants"     test "$(add_dirs_of 'omac-worker-1.md')" = "$OMAC_REAL/.studio/mail/outbox
 $OMAC_REAL/.git/objects
 $OMAC_REAL/.git/refs
@@ -749,17 +749,17 @@ mkdir -p "$HOME/Developer/Plain" && git -C "$HOME/Developer/Plain" init -q
 git -C "$HOME/Developer/Plain" -c user.name=test -c user.email=test@example.com commit -q --allow-empty -m "first commit"
 : > "$MOCK_STATE"; : > "$MOCK_LOG"
 printf 'SOUNDS=0\n' > "$STUDIO_CONF"
-STUDIO_FAKE_MEM_MB=8000 "$ROOT/bin/studio" up Trusty --no-attach --codex --reviewer claude
+STUDIO_FAKE_MEM_MB=8000 "$ROOT/bin/studio" up Trusty --no-attach --architect-kind codex --main-kind codex --worker-kind codex --reviewer claude
 # shellcheck disable=SC2016
 check "codex team + claude reviewer runs the trust step" jq -e --arg p "$HOME/Developer/Trusty" '.projects[$p].hasTrustDialogAccepted == true' "$HOME/.claude.json"
-STUDIO_FAKE_MEM_MB=8000 "$ROOT/bin/studio" up Plain --no-attach --codex --reviewer none
+STUDIO_FAKE_MEM_MB=8000 "$ROOT/bin/studio" up Plain --no-attach --architect-kind codex --main-kind codex --worker-kind codex --reviewer none
 check "codex team with no claude role skips the trust step" sh -c "! jq -e --arg p '$HOME/Developer/Plain' '.projects[\$p].hasTrustDialogAccepted == true' '$HOME/.claude.json' >/dev/null"
 printf 'SOUNDS=0\n' > "$STUDIO_CONF"
 
 echo "Seals: a file per codex role, none for claude roles or the reviewer; up clears; stop removes"
 : > "$MOCK_STATE"; : > "$MOCK_LOG"
 printf 'SOUNDS=0\n' > "$STUDIO_CONF"
-STUDIO_FAKE_MEM_MB=8000 "$ROOT/bin/studio" up OMAC --no-attach --codex --reviewer codex
+STUDIO_FAKE_MEM_MB=8000 "$ROOT/bin/studio" up OMAC --no-attach --architect-kind codex --main-kind codex --worker-kind codex --reviewer codex
 check "codex team: a seal file per codex role" test "$(find "$PROJECT/.studio/seals" -type f | wc -l | tr -d ' ')" = 4
 check "codex team: the reviewer gets no seal file" test ! -e "$PROJECT/.studio/seals/omac-reviewer"
 check "codex team: seal files are 0600"      python3 -c 'import os,sys; sys.exit(0 if all(oct(os.stat(os.path.join(sys.argv[1], f)).st_mode & 0o777) == "0o600" for f in os.listdir(sys.argv[1])) else 1)' "$PROJECT/.studio/seals"
@@ -773,7 +773,7 @@ check "claude team + codex reviewer: no seal files at all" test -z "$(ls -A "$PR
 check "a fresh up clears an old seal file"   test ! -e "$PROJECT/.studio/seals/omac-stale"
 printf 'SOUNDS=0\n' > "$STUDIO_CONF"
 : > "$MOCK_STATE"; : > "$MOCK_LOG"
-STUDIO_FAKE_MEM_MB=8000 "$ROOT/bin/studio" up OMAC --no-attach --codex
+STUDIO_FAKE_MEM_MB=8000 "$ROOT/bin/studio" up OMAC --no-attach --architect-kind codex --main-kind codex --worker-kind codex
 printf 'y\n' | "$ROOT/bin/studio" stop >/dev/null 2>&1 || true
 check "studio stop removes the seal folder"  test ! -e "$PROJECT/.studio/seals"
 printf 'SOUNDS=0\n' > "$STUDIO_CONF"
@@ -798,18 +798,135 @@ check "the codex file is the worker-1 token"  test -n "$W1_SEAL"
 : > "$MOCK_STATE"; : > "$MOCK_LOG"
 chmod 500 "$PROJECT/.studio"
 printf 'SOUNDS=0\n' > "$STUDIO_CONF"
-fail_rc=0; STUDIO_FAKE_MEM_MB=8000 "$ROOT/bin/studio" up OMAC --no-attach --codex >/dev/null 2>&1 || fail_rc=$?
+fail_rc=0; STUDIO_FAKE_MEM_MB=8000 "$ROOT/bin/studio" up OMAC --no-attach --architect-kind codex --main-kind codex --worker-kind codex >/dev/null 2>&1 || fail_rc=$?
 chmod 755 "$PROJECT/.studio"
 check "an unprivate seal folder stops the launch" test "$fail_rc" != 0
 check "no workspace is created when seals fail"   sh -c "! grep -q 'workspace create' '$MOCK_LOG'"
 # stop cleans exactly the recorded projects: an unrecorded seal folder is left alone.
 mkdir -p "$HOME/Developer/Ghost/.studio/seals" && printf 'x\n' > "$HOME/Developer/Ghost/.studio/seals/omac-worker-1"
 : > "$MOCK_STATE"; : > "$MOCK_LOG"
-STUDIO_FAKE_MEM_MB=8000 "$ROOT/bin/studio" up OMAC --no-attach --codex
+STUDIO_FAKE_MEM_MB=8000 "$ROOT/bin/studio" up OMAC --no-attach --architect-kind codex --main-kind codex --worker-kind codex
 printf 'y\n' | "$ROOT/bin/studio" stop >/dev/null 2>&1 || true
 check "stop removes the recorded seal folder"     test ! -e "$PROJECT/.studio/seals"
 check "stop leaves an unrecorded seal folder alone" test -e "$HOME/Developer/Ghost/.studio/seals/omac-worker-1"
 printf 'SOUNDS=0\n' > "$STUDIO_CONF"
+
+echo "Teams side by side: claude and codex in one project folder"
+printf 'SOUNDS=0\nWORKERS=1\n' > "$STUDIO_CONF"
+: > "$MOCK_STATE"; : > "$MOCK_LOG"
+mkdir -p "$HOME/Developer/Pair"; git -C "$HOME/Developer/Pair" init -q
+git -C "$HOME/Developer/Pair" -c user.name=test -c user.email=test@example.com commit -q --allow-empty -m "first commit"
+PAIR=$HOME/Developer/Pair
+STUDIO_FAKE_MEM_MB=8000 "$ROOT/bin/studio" up Pair --no-attach --claude
+STUDIO_FAKE_MEM_MB=8000 "$ROOT/bin/studio" up Pair --no-attach --codex
+CT=$PAIR/.studio/teams/codex
+check "claude team keeps .studio"              test -f "$PAIR/.studio/peers.json" -a -f "$PAIR/.studio/team.json"
+check "codex team has its own folder"          test -f "$CT/peers.json" -a -f "$CT/team.json" -a -d "$CT/mail/outbox"
+check "claude names are unchanged"             jq -e 'has("pair-architect") and has("pair-worker-1") and (keys | all(test("codex") | not))' "$PAIR/.studio/peers.json"
+check "codex names carry the kind"             jq -e 'has("pair-codex-architect") and has("pair-codex-main") and has("pair-codex-worker-1")' "$CT/peers.json"
+check "codex team.json names its team"         jq -e '.team == "codex" and .peer_prefix == "pair-codex" and (.work_dir | endswith("/.studio/worktrees/codex"))' "$CT/team.json"
+check "codex seats work in their own worktree" git -C "$PAIR/.studio/worktrees/codex" rev-parse --git-dir
+check "codex worker has its own worktree"      test -d "$PAIR/.studio/worktrees/codex/.claude/worktrees/pair-codex-worker-1"
+check "codex workspace labelled pair-codex"    has "--label pair-codex"
+check "codex launch runs in the team worktree" sh -c "grep -F 'pair-codex-architect.md' '$MOCK_LOG' | grep -q 'cd [^ ]*/.studio/worktrees/codex '"
+check "codex board and router know their team" sh -c "grep -q 'bin/studio --team codex router' '$MOCK_LOG' && grep -q 'bin/studio --team codex board' '$MOCK_LOG'"
+check "codex brief names its own mailbox"      grep -q "pair-codex-worker-1" "$STUDIO_DATA/run/pair-codex-main.md"
+check "the codex team has its own seals"       test -d "$CT/seals" -a ! -e "$PAIR/.studio/seals/pair-codex-worker-1"
+check "the claude mailbox is not the codex one" test "$PAIR/.studio/mail/outbox" != "$CT/mail/outbox"
+cnt() { find "$1" -name '*.json' 2>/dev/null | wc -l | tr -d ' '; }
+# A seat never delivers into another team's mailbox: the folder it runs in names its team.
+(cd "$PAIR/.studio/worktrees/codex" && "$ROOT/bin/studio" send pair-codex-main @pair-codex-architect "from the codex worktree")
+(cd "$PAIR/.studio/worktrees/codex/.claude/worktrees/pair-codex-worker-1" && "$ROOT/bin/studio" send pair-codex-worker-1 @pair-codex-main "from a codex worker")
+check "codex seats' messages land in teams/codex" test "$(cnt "$CT/mail/outbox")" = 2
+check "and none in the claude mailbox"         test "$(cnt "$PAIR/.studio/mail/outbox")" = 0
+(cd "$PAIR/.studio/worktrees/codex" && STUDIO_TEAM=claude "$ROOT/bin/studio" send pair-codex-main @pair-codex-architect "stale hint in the environment")
+check "a stale STUDIO_TEAM cannot redirect a codex seat" test "$(cnt "$CT/mail/outbox")" = 3 -a "$(cnt "$PAIR/.studio/mail/outbox")" = 0
+(cd "$PAIR" && "$ROOT/bin/studio" send pair-main @pair-architect "from the project folder")
+(cd "$PAIR/.claude/worktrees/worker-1" 2>/dev/null || mkdir -p "$PAIR/.claude/worktrees/worker-1"; cd "$PAIR/.claude/worktrees/worker-1" && "$ROOT/bin/studio" send pair-worker-1 @pair-main "from a claude worker")
+check "claude seats' messages land in .studio" test "$(cnt "$PAIR/.studio/mail/outbox")" = 2 -a "$(cnt "$CT/mail/outbox")" = 3
+(cd "$PAIR" && "$ROOT/bin/studio" --team codex send pair-codex-main @pair-codex-architect "explicit --team")
+check "--team picks the team from the project folder" test "$(cnt "$CT/mail/outbox")" = 4
+# Each router reads only its own team's mailbox and writes only its own log.
+STUDIO_ROUTER=rules STUDIO_ROUTER_ONCE=1 "$ROOT/bin/studio" --team codex router "$PAIR" >/dev/null 2>&1 || true
+check "the codex router drained the codex mailbox" test "$(cnt "$CT/mail/outbox")" = 0
+check "and left the claude mailbox alone"        test "$(cnt "$PAIR/.studio/mail/outbox")" = 2
+check "the codex router logs in its own folder"  test -s "$CT/router.log" -a ! -s "$PAIR/.studio/router.log"
+STUDIO_ROUTER_ONCE=1 "$ROOT/bin/studio" router "$PAIR" >/dev/null 2>&1 || true
+check "the claude router drained only its own"   test "$(cnt "$PAIR/.studio/mail/outbox")" = 0 -a -s "$PAIR/.studio/router.log"
+check "claude messages never reached the codex log" sh -c "! grep -q 'from the project folder' '$CT/router.log'"
+check "codex messages never reached the claude log" sh -c "! grep -q 'from the codex worktree' '$PAIR/.studio/router.log'"
+# The board shows both teams.
+out=$(STUDIO_BOARD_ONCE=1 "$ROOT/bin/studio" --team claude board "$PAIR" 2>&1) || true
+check "the claude board lists the codex team"    grep -q "codex team" <<<"$out"
+out=$(STUDIO_BOARD_ONCE=1 "$ROOT/bin/studio" --team codex board "$PAIR" 2>&1) || true
+check "the codex board lists the claude team"    grep -q "claude team" <<<"$out"
+check "the web state lists the other team"       python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import board, json; t = board.other_teams(sys.argv[2]); assert t and t[0]["team"] == "codex" and t[0]["seats"] == 3, t' "$ROOT/ui" "$PAIR/.studio"
+check "a team folder tells its project and kind" python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import board; assert board.team_root(sys.argv[3]) == (sys.argv[2], "codex") and board.team_root(sys.argv[2] + "/.studio") == (sys.argv[2], "claude")' "$ROOT/ui" "$PAIR" "$PAIR/.studio/teams/codex"
+check "a codex review runs in the team worktree" python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import router; assert router.team_cwd(sys.argv[3]).endswith("/.studio/worktrees/codex") and router.team_cwd(sys.argv[2] + "/.studio") == sys.argv[2]' "$ROOT/router" "$PAIR" "$CT"
+# Stopping or healing one team leaves the other alone.
+CLAUDE_BEFORE=$(cat "$PAIR/.studio/peers.json")
+: > "$MOCK_LOG"
+STUDIO_FAKE_MEM_MB=8000 "$ROOT/bin/studio" --team codex status "$PAIR" >/dev/null 2>&1 || true
+check "healing the codex team leaves the claude roster as it was" test "$(cat "$PAIR/.studio/peers.json")" = "$CLAUDE_BEFORE"
+CODEX_WS=$(jq -r '.["pair-codex-architect"].workspace_id' "$CT/peers.json")
+CLAUDE_WS=$(jq -r '.["pair-architect"].workspace_id' "$PAIR/.studio/peers.json")
+check "the two teams are in different workspaces" test -n "$CODEX_WS" -a "$CODEX_WS" != "$CLAUDE_WS"
+: > "$MOCK_LOG"
+(cd "$PAIR" && printf 'y\n' | "$ROOT/bin/studio" --team codex stop >/dev/null 2>&1) || true
+check "stopping codex closes only the codex workspace" sh -c "grep -q 'workspace close $CODEX_WS' '$MOCK_LOG' && ! grep -q 'workspace close $CLAUDE_WS' '$MOCK_LOG'"
+check "it did not stop the whole server"        sh -c "! grep -q 'server stop' '$MOCK_LOG'"
+check "it removed only the codex seals"         test ! -e "$CT/seals"
+check "the claude team's files are untouched"   test "$(cat "$PAIR/.studio/peers.json")" = "$CLAUDE_BEFORE"
+check "the claude workspace is still there"     sh -c "\"$HERDR\" workspace list | jq -e --arg w '$CLAUDE_WS' '[.result.workspaces[].workspace_id] | index(\$w) != null'"
+
+echo "Teams side by side: claude and opencode"
+mkdir -p "$T/oc3"; printf '#!/bin/sh\nexit 0\n' > "$T/oc3/opencode"; chmod +x "$T/oc3/opencode"
+mkdir -p "$HOME/Developer/Duo"; git -C "$HOME/Developer/Duo" init -q
+git -C "$HOME/Developer/Duo" -c user.name=test -c user.email=test@example.com commit -q --allow-empty -m "first commit"
+DUO=$HOME/Developer/Duo
+: > "$MOCK_STATE"; : > "$MOCK_LOG"
+PATH="$T/oc3:$PATH" STUDIO_FAKE_MEM_MB=8000 "$ROOT/bin/studio" up Duo --no-attach --claude
+PATH="$T/oc3:$PATH" OPENCODE_BOOT_SECONDS=0 STUDIO_FAKE_MEM_MB=8000 "$ROOT/bin/studio" up Duo --no-attach --opencode --opencode-model example/model-z
+check "opencode team has its own folder"        jq -e 'has("duo-opencode-architect") and has("duo-opencode-worker-1")' "$DUO/.studio/teams/opencode/peers.json"
+check "claude team beside it is unchanged"      jq -e 'has("duo-architect") and (keys | all(test("opencode") | not))' "$DUO/.studio/peers.json"
+check "opencode seats start in the team worktree" sh -c "grep 'opencode' '$MOCK_LOG' | grep -q 'cd [^ ]*/.studio/worktrees/opencode'"
+check "opencode seats are listed for their own board" grep -qx 'duo-opencode-worker-1' "$DUO/.studio/teams/opencode/untracked-seats"
+check "the claude team lists no untracked seat"  test ! -s "$DUO/.studio/untracked-seats"
+(cd "$DUO/.studio/worktrees/opencode" && "$ROOT/bin/studio" send duo-opencode-main @duo-opencode-architect "from an opencode seat")
+check "an opencode seat sends to its own mailbox" test "$(cnt "$DUO/.studio/teams/opencode/mail/outbox")" = 1 -a "$(cnt "$DUO/.studio/mail/outbox")" = 0
+
+echo "A project with only a codex team, and one with only .studio"
+mkdir -p "$HOME/Developer/Solo"; git -C "$HOME/Developer/Solo" init -q
+git -C "$HOME/Developer/Solo" -c user.name=test -c user.email=test@example.com commit -q --allow-empty -m "first commit"
+SOLO=$HOME/Developer/Solo
+STUDIO_FAKE_MEM_MB=8000 "$ROOT/bin/studio" up Solo --no-attach --codex
+check "a codex-only project has no default team"  test ! -e "$SOLO/.studio/peers.json"
+(cd "$SOLO" && "$ROOT/bin/studio" send solo-codex-main @solo-codex-architect "only one team here")
+check "its only team is found from the project folder" test "$(cnt "$SOLO/.studio/teams/codex/mail/outbox")" = 1
+printf 'SOUNDS=0\n' > "$STUDIO_CONF"
+STUDIO_FAKE_MEM_MB=8000 "$ROOT/bin/studio" up OMAC --no-attach
+check "a claude-only project makes no teams folder" test ! -e "$PROJECT/.studio/teams" -a ! -e "$PROJECT/.studio/worktrees"
+(cd "$PROJECT" && "$ROOT/bin/studio" send omac-main @omac-architect "single team")
+check "single-team send still uses .studio/mail"  test "$(cnt "$PROJECT/.studio/mail/outbox")" -ge 1
+
+echo "The layout the Minis already have is adopted as it is"
+mkdir -p "$HOME/Developer/Adopt"; git -C "$HOME/Developer/Adopt" init -q
+git -C "$HOME/Developer/Adopt" -c user.name=test -c user.email=test@example.com commit -q --allow-empty -m "first commit"
+AD=$HOME/Developer/Adopt
+mkdir -p "$AD/.studio/mail/outbox" "$AD/.studio/teams/codex/mail/outbox" "$AD/.studio/worktrees"
+printf '{"adopt-architect":{"role":"architect","model":"opus","kind":"claude"}}' > "$AD/.studio/peers.json"
+printf '{"adopt-codex-architect":{"role":"architect","model":"m","kind":"codex"}}' > "$AD/.studio/teams/codex/peers.json"
+printf '{"schema_version":2,"profile":"codex","project_dir":"%s","work_dir":"%s","peer_prefix":"adopt-codex","kind":"codex","router":"rules","arch_model":"m","main_model":"m","worker_model":"m","workers":0,"kinds":{"architect":"codex","main":"codex"}}' "$AD" "$AD/.studio/worktrees/codex" > "$AD/.studio/teams/codex/team.json"
+git -C "$AD" worktree add -q -b studio-codex-aaaaaa "$AD/.studio/worktrees/codex"
+(cd "$AD/.studio/worktrees/codex" && "$ROOT/bin/studio" send adopt-codex-architect @adopt-codex-architect "existing layout")
+check "a seat in the existing codex worktree finds teams/codex" test "$(cnt "$AD/.studio/teams/codex/mail/outbox")" = 1 -a "$(cnt "$AD/.studio/mail/outbox")" = 0
+(cd "$AD" && "$ROOT/bin/studio" send adopt-architect @adopt-architect "existing claude")
+check "the project folder still finds the claude team" test "$(cnt "$AD/.studio/mail/outbox")" = 1
+before=$(git -C "$AD" worktree list | wc -l | tr -d ' ')
+STUDIO_FAKE_MEM_MB=8000 "$ROOT/bin/studio" up Adopt --no-attach --codex
+check "up reuses the existing codex worktree"   test "$(git -C "$AD" worktree list | wc -l | tr -d ' ')" -ge "$before" -a "$(git -C "$AD" branch --list 'studio-codex-*' | wc -l | tr -d ' ')" = 1
+check "up writes the team files in the same place" jq -e '.peer_prefix == "adopt-codex" and .team == "codex"' "$AD/.studio/teams/codex/team.json"
+check "the claude team files were not touched"   jq -e 'keys == ["adopt-architect"]' "$AD/.studio/peers.json"
 
 echo "Mixed-team guide: every flag it names exists, and the README links it"
 usage_text=$("$ROOT/bin/studio" help 2>&1)
