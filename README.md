@@ -207,6 +207,12 @@ Mixed teams use the same `studio up`, with role flags: `--architect-kind`, `--ma
 
 A role can also be `opencode` (`--worker-kind opencode`): use it for cloud models such as one from OpenRouter. Name the model with `--opencode-model provider/model` or `OPENCODE_MODEL` in `studio.conf` (blank uses OpenCode's own default). Sign in once with `opencode auth`; the studio never reads or passes your keys. Herdr may not detect OpenCode as an agent, so the board shows such a seat as "running, not tracked".
 
+## Teams side by side
+
+One project can run a claude team and a codex (or opencode) team at the same time. The claude team keeps `.studio` exactly as before. Another kind gets its own folder, `.studio/teams/<kind>`, with its own mailbox, `team.json`, `peers.json`, router log, seals and board, its own agent names (`<project>-codex-architect`, …), and its own git worktree, `.studio/worktrees/<kind>`, where its seats work. A seat never writes into another team's mailbox: the folder it runs in names its team, so `studio send` needs no flag. For other commands pick a team with `studio --team codex status`, `studio --team codex stop` (closes only that team's workspace) and so on; with no flag a command means the claude team, or the project's only team if it has no claude one. Open each team with its own `studio up <project> --codex` (or `--opencode`); `--claude` opens the default one. A project with only `.studio` behaves exactly as before.
+
+Switching a machine that already runs a second team in this layout (`.studio` for claude, `.studio/teams/codex` and `.studio/worktrees/codex` for codex): update the studio, then run `studio up <project> --codex` once. The existing team folder and worktree are reused and the roster is rewritten under the new seat names; `studio up <project>` brings the claude team back as before.
+
 Settings live in `~/.dev-studio/studio.conf` (`WORKERS`, models, `ROUTER`, `CLEF_URL`,
 `SOUNDS`). Per-project state (mailbox, `router.log`, `team.json`) lives in `<project>/.studio/`,
 kept out of git.
