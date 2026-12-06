@@ -18,6 +18,10 @@ import warnings
 import sys
 import time
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
+import team_heal
+import agent_recovery
+
 ESC = "\033["
 RESET, BOLD, DIM = ESC + "0m", ESC + "1m", ESC + "2m"
 PINK, CYAN, GOLD, GREEN, RED, PURPLE, BLUE, GREY = (ESC + "38;5;%dm" % c for c in (205, 51, 220, 84, 203, 141, 75, 244))
@@ -191,16 +195,52 @@ def count(d):
 def mem_free_mb():
     try:
         # Absolute paths: under launchd PATH may not include /usr/sbin.
-        vm = subprocess.run(["/usr/bin/vm_stat"], capture_output=True, text=True, timeout=5).stdout
-        ps = int(subprocess.run(["/usr/sbin/sysctl", "-n", "hw.pagesize"], capture_output=True, text=True).stdout)
-        pages = 0
-        for key in ("Pages free", "Pages inactive", "Pages speculative", "Pages purgeable"):
-            for ln in vm.splitlines():
-                if ln.startswith(key):
-                    pages += int(ln.split(":")[1].strip().rstrip("."))
-        return pages * ps // 1048576
-    except (OSError, ValueError):
-        return 0
+        vm = subprocess.run(["/usr/bin/vm_stat"], capture_output=True, text=True, timeout=5)
+        if vm.returncode != 0:
+            return None
+        keys = ("Pages free", "Pages inactive", "Pages speculative", "Pages purgeable")
+        found = {}
+        for line in vm.stdout.splitlines():
+            key, sep, value = line.partition(":")
+            if key in keys:
+                if key in found or not sep or not re.fullmatch(r"\s*\d+\.\s*", value):
+                    return None
+                found[key] = int(value.strip().rstrip("."))
+        if len(found) != len(keys):
+            return None
+        page_size = subprocess.run(["/usr/sbin/sysctl", "-n", "hw.pagesize"], capture_output=True, text=True, timeout=5)
+        if page_size.returncode != 0:
+            return None
+        size = int(page_size.stdout.strip())
+        if size <= 0:
+            return None
+        return sum(found.values()) * size // 1048576
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+
+
+_last_heal = None
+HEAL_INTERVAL = 30.0
+
+
+def roster_status(herdr, peers, studio):
+    global _last_heal
+    if not isinstance(peers, dict) or not peers or not all(isinstance(n, str) and isinstance(p, dict) for n, p in peers.items()):
+        return {}
+    now = time.monotonic()
+    heal = _last_heal is None or now - _last_heal >= HEAL_INTERVAL
+    if heal:
+        _last_heal = now
+    table = team_heal.recover(herdr, peers, rename=heal, studio_dir=studio)
+    if table is None:
+        return {name: "unknown" for name in peers}
+    if heal and peers and os.path.isdir(studio):
+        for recover in (agent_recovery.recover_failed_codex, agent_recovery.recover_services):
+            try:
+                recover(herdr, studio)
+            except Exception:
+                pass  # Recovery must never take down the board.
+    return {name: clean(info.get("status", "unknown")) for name, info in table.items() if name in peers}
 
 
 # --- rendering ------------------------------------------------------------------
@@ -249,12 +289,14 @@ def render(a, frame, cols, rows_avail):
     peers = {}
     try:
         with open(os.path.join(a.studio, "peers.json")) as f:
-            peers = clean_deep(json.load(f))
+            loaded = json.load(f)
+        if isinstance(loaded, dict) and all(isinstance(n, str) and isinstance(p, dict) for n, p in loaded.items()):
+            peers = clean_deep(loaded)
     except (OSError, ValueError):
         pass
-    live = agents(a.herdr)
+    live = roster_status(a.herdr, peers, a.studio)
     note_state_changes(live)
-    now_of = lambda n: agent_now(a.herdr, n, frame) if live.get(n) not in (None, "offline") else ""
+    now_of = lambda n: agent_now(a.herdr, n, frame) if live.get(n) not in (None, "offline", "unknown") else ""
     log = tail_log(os.path.join(a.studio, "router.log"))
     routes = [r for r in log if r.get("kind") == "route"]
     last = routes[-1] if routes else None
@@ -370,8 +412,9 @@ def render(a, frame, cols, rows_avail):
         chain += columns(wboxes, 2)
     outbox, delivered, held = (count(os.path.join(a.studio, "mail", d)) for d in ("outbox", "delivered", "held"))
     chain.append("")
+    memory = mem_free_mb()
     chain.append(c(GREY, "mailbox  queued ") + c(BOLD, str(outbox)) + c(GREY, "  delivered ") + c(BOLD, str(delivered)) + c(GREY, "  held ") + c(RED if held else GREY, str(held))
-                 + c(GREY, "   mem ") + c(BOLD, "%d MB" % mem_free_mb()) + c(GREY, "   %s" % time.strftime("%H:%M")))
+                 + c(GREY, "   mem ") + c(BOLD, "%d MB" % memory if memory is not None else "unknown") + c(GREY, "   %s" % time.strftime("%H:%M")))
 
     # the live feed: router decisions, deliveries and state changes, newest last
     feed = [r for r in log if r.get("kind") in ("route", "delivered", "held", "failed", "error", "start")] + EVENTS

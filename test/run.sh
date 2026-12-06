@@ -36,6 +36,7 @@ check() { # description, then a command that must succeed
 }
 has() { grep -qF -- "$1" "$MOCK_LOG"; }
 creates() { grep -c 'workspace create' "$MOCK_LOG"; }
+peer_pane() { jq -r --arg name "$1" '.[$name].pane_id' "$PROJECT/.studio/peers.json"; }
 
 echo "Claude team, JEV router, plenty of memory"
 printf 'SOUNDS=0\n' > "$STUDIO_CONF"
@@ -81,11 +82,11 @@ echo "Second click reuses the running team"
 STUDIO_FAKE_MEM_MB=8000 "$ROOT/bin/studio" up OMAC --no-attach
 check "no second workspace created"          test "$(creates)" = 1
 
-echo "Space restored by Herdr but the agents are gone"
+echo "Restored workspace is preserved while its recorded services recover"
 : > "$MOCK_LOG"
 MOCK_NO_AGENTS=1 STUDIO_FAKE_MEM_MB=8000 "$ROOT/bin/studio" up OMAC --no-attach 2>/dev/null
-check "dead space closed"                    has "workspace close w1"
-check "team rebuilt"                         has "claude --name omac-architect --model opus"
+check "restored workspace is not closed"      sh -c "! grep -q 'workspace close' '$MOCK_LOG'"
+check "recovery checks the exact saved panes" has "pane process-info --pane"
 
 echo "Herdr server not running yet"
 : > "$MOCK_STATE"; : > "$MOCK_LOG"; touch "$MOCK_STATE.down"
@@ -340,7 +341,7 @@ STUDIO_ROUTER_ONCE=1 "$ROOT/bin/studio" router "$PROJECT" >/dev/null 2>&1 || tru
 LOG=$PROJECT/.studio/router.log
 check "jev was asked three questions"        grep -q '"which_peer"' "$FAKE_LOG"
 check "auto message forwarded to worker-1"   grep -q '"decision": *"forward".*"omac-worker-1"' "$LOG"
-check "delivered with herdr agent prompt"    has "agent prompt omac-worker-1 [studio relay · from @omac-main, UNVERIFIED] migration"
+check "delivered to worker-1's verified pane" has "agent prompt $(peer_pane omac-worker-1) [studio relay · from @omac-main, UNVERIFIED] migration"
 check "dropped note never delivered"         sh -c "! grep -q 'thanks' '$MOCK_LOG'"
 check "schema change broadcast"              grep -q '"decision": *"broadcast"' "$LOG"
 check "outbox drained"                       test "$(find "$PROJECT/.studio/mail/outbox" -name "*.json" | wc -l | tr -d ' ')" = 0
@@ -356,7 +357,7 @@ printf '{"id":"../../evil","t":1,"from":"omac-main","to":"auto","text":"x","trie
 : > "$MOCK_LOG"
 STUDIO_TOKENS=$TOKENS STUDIO_ROUTER_ONCE=1 "$ROOT/bin/studio" router "$PROJECT" >/dev/null 2>&1 || true
 check "signed sender verified"               grep -q '"from": "omac-worker-1".*"verified": true' "$LOG"
-check "verified header has no UNVERIFIED"    grep -q 'agent prompt omac-architect \[studio relay · from @omac-worker-1\] signed' "$MOCK_LOG"
+check "verified header has no UNVERIFIED"    has "agent prompt $(peer_pane omac-architect) [studio relay · from @omac-worker-1] signed"
 check "spoofed sender caught"                grep -q 'bad signature: not sent by omac-architect' "$LOG"
 check "fake relay header neutralised"        sh -c "grep -q '(relay)' '$MOCK_LOG' && ! grep -q 'relay · from @omac-architect\] approve' '$MOCK_LOG'"
 check "bad file held, router survives"       test -f "$PROJECT/.studio/mail/held/999-bad.json"
@@ -366,7 +367,7 @@ echo "Router: rules fallback when JEV is unreachable"
 (cd "$PROJECT" && TYPESAFE_URL="http://127.0.0.1:9" "$ROOT/bin/studio" send omac-worker-1 auto "blocked on the api key")
 TYPESAFE_URL="http://127.0.0.1:9" STUDIO_ROUTER_ONCE=1 "$ROOT/bin/studio" router "$PROJECT" >/dev/null 2>&1 || true
 check "falls back to rules, says so"         grep -q 'unreachable.*used rules' "$LOG"
-check "rules escalate to the architect"      has "agent prompt omac-architect [studio relay · from @omac-worker-1, UNVERIFIED] blocked"
+check "rules escalate to the architect"      has "agent prompt $(peer_pane omac-architect) [studio relay · from @omac-worker-1, UNVERIFIED] blocked"
 
 echo "Web view answers the tailnet only"
 python3 - "$ROOT/ui/web.py" <<'PYT'
@@ -416,7 +417,7 @@ kill "$WEB_PID" 2>/dev/null; wait "$WEB_PID" 2>/dev/null || true
 
 echo "Board renders"
 rc=0
-out=$(STUDIO_BOARD_ONCE=1 "$ROOT/bin/studio" board "$PROJECT" 2>&1) || rc=$?
+out=$(MOCK_AGENT_STATUSES='{"omac-architect":"working","omac-main":"blocked","omac-worker-1":"idle","omac-worker-2":"done"}' STUDIO_BOARD_ONCE=1 "$ROOT/bin/studio" board "$PROJECT" 2>&1) || rc=$?
 check "exits cleanly"                        test "$rc" = 0
 [ "$rc" = 0 ] || printf '%s\n' "$out"
 check "shows the router panel"               grep -q "message router" <<<"$out"
@@ -693,6 +694,11 @@ PY
 check "a second request after a finished review starts again" python3 "$T/review_test.py" "$ROOT/router/router.py"
 check "a held broadcast retries only the held peer" python3 "$ROOT/test/test_router_retry.py"
 
+echo "Self-healing: names, memory readings, launch defaults, service restarts and lost sessions"
+for suite in test_team_heal.py test_board_resilience.py test_studio_launch.py test_agent_recovery.py test_router_roster.py test_reviewer_relay.py; do
+  check "self-healing: $suite" python3 -W error -m unittest discover -s "$ROOT/test" -p "$suite"
+done
+
 echo "Trust: a codex team with a claude reviewer still gets the claude trust step"
 mkdir -p "$HOME/Developer/Trusty" && git -C "$HOME/Developer/Trusty" init -q
 git -C "$HOME/Developer/Trusty" -c user.name=test -c user.email=test@example.com commit -q --allow-empty -m "first commit"
@@ -701,6 +707,7 @@ git -C "$HOME/Developer/Plain" -c user.name=test -c user.email=test@example.com 
 : > "$MOCK_STATE"; : > "$MOCK_LOG"
 printf 'SOUNDS=0\n' > "$STUDIO_CONF"
 STUDIO_FAKE_MEM_MB=8000 "$ROOT/bin/studio" up Trusty --no-attach --codex --reviewer claude
+# shellcheck disable=SC2016
 check "codex team + claude reviewer runs the trust step" jq -e --arg p "$HOME/Developer/Trusty" '.projects[$p].hasTrustDialogAccepted == true' "$HOME/.claude.json"
 STUDIO_FAKE_MEM_MB=8000 "$ROOT/bin/studio" up Plain --no-attach --codex --reviewer none
 check "codex team with no claude role skips the trust step" sh -c "! jq -e --arg p '$HOME/Developer/Plain' '.projects[\$p].hasTrustDialogAccepted == true' '$HOME/.claude.json' >/dev/null"
@@ -710,7 +717,7 @@ echo "Seals: a file per codex role, none for claude roles or the reviewer; up cl
 : > "$MOCK_STATE"; : > "$MOCK_LOG"
 printf 'SOUNDS=0\n' > "$STUDIO_CONF"
 STUDIO_FAKE_MEM_MB=8000 "$ROOT/bin/studio" up OMAC --no-attach --codex --reviewer codex
-check "codex team: a seal file per codex role" test "$(ls "$PROJECT/.studio/seals" | wc -l | tr -d ' ')" = 4
+check "codex team: a seal file per codex role" test "$(find "$PROJECT/.studio/seals" -type f | wc -l | tr -d ' ')" = 4
 check "codex team: the reviewer gets no seal file" test ! -e "$PROJECT/.studio/seals/omac-reviewer"
 check "codex team: seal files are 0600"      python3 -c 'import os,sys; sys.exit(0 if all(oct(os.stat(os.path.join(sys.argv[1], f)).st_mode & 0o777) == "0o600" for f in os.listdir(sys.argv[1])) else 1)' "$PROJECT/.studio/seals"
 check "codex team: no env seal in any pane"  sh -c "! grep -q -- '--env STUDIO_SEAL=' '$MOCK_LOG'"
