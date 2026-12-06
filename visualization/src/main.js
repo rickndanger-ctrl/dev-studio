@@ -1,3 +1,4 @@
+import { machineLabel, applyMachineLabels } from "./machine-label.js";
 import "./style.css";
 import { createAgentCharacter, createDeskLamp } from "./agent-character.js";
 import { createRoutePulse } from "./route-effects.js";
@@ -353,7 +354,7 @@ function createResidents() {
     const label = make("button", "node-label resident-label");
     label.setAttribute(
       "aria-label",
-      `Inspect ${nook.id === "alpha" ? "Machine A" : "Machine B"} Ornith 9B resident`,
+      `Inspect ${machineLabel(stateMachine(nook.id), nook.id)} Ornith 9B resident`,
     );
     label.append(
       make("strong", "", "Ornith 9B"),
@@ -559,7 +560,7 @@ function syncSceneTeams() {
         router.boardConnected = true;
         router.label.setAttribute(
           "aria-label",
-          `Inspect ${machine.label} ${team.label || team.workspaceId} JEV`,
+          `Inspect ${machineLabel(machine)} ${team.label || team.workspaceId} JEV`,
         );
         active.add(routerKey);
         hierarchicalTeams.push(teamNodes);
@@ -1046,7 +1047,7 @@ function renderSelection() {
       make(
         "div",
         "detail-subtitle",
-        `${machine?.label || selection.key} · permanent couch surfer`,
+        `${machineLabel(machine, selection.key)} · permanent couch surfer`,
       ),
     );
     const badge = make("div", `detail-state ${facts.observed ? "" : "stale"}`);
@@ -1353,7 +1354,7 @@ function renderSelection() {
     make(
       "div",
       "detail-subtitle",
-      `${machine?.label || n.machine} · ${n.team?.label || n.team?.workspaceId || "Workspace"} · ${n.role === "router" ? "Chief paper-plane officer" : a ? shortRole(a) : n.role}`,
+      `${machineLabel(machine, n.machine)} · ${n.team?.label || n.team?.workspaceId || "Workspace"} · ${n.role === "router" ? "Chief paper-plane officer" : a ? shortRole(a) : n.role}`,
     ),
   );
   const badge = make("div", `detail-state${fresh ? "" : " stale"}`);
@@ -1527,7 +1528,7 @@ function renderTeams() {
       section = make("section"),
       head = make("div", "machine-heading"),
       state = make("small");
-    head.append(make("strong", "", machine.label));
+    head.append(make("strong", "", machineLabel(machine)));
     state.append(
       make("span", `dot ${fresh ? "live" : "amber"}`),
       make("span", "", fresh ? "Inventory connected" : "Inventory stale"),
@@ -1562,7 +1563,7 @@ function renderTeams() {
         );
         button.setAttribute(
           "aria-label",
-          `Inspect ${machine.label} ${agentTitle(agent, index)} ${providerLabel(provider)} ${team.workspaceId}`,
+          `Inspect ${machineLabel(machine)} ${agentTitle(agent, index)} ${providerLabel(provider)} ${team.workspaceId}`,
         );
         const info = make("span", "agent-info"),
           title = make("strong", "", agentTitle(agent, index));
@@ -1603,7 +1604,7 @@ function renderTeams() {
         button.style.setProperty("--role-color", roleColors.router);
         button.setAttribute(
           "aria-label",
-          `Inspect ${machine.label} ${team.label || team.workspaceId} JEV`,
+          `Inspect ${machineLabel(machine)} ${team.label || team.workspaceId} JEV`,
         );
         const info = make("span", "agent-info");
         info.append(
@@ -1732,6 +1733,7 @@ function renderJournal() {
 function applySnapshot(data) {
   if (!Array.isArray(data.machines)) return;
   snapshot = data;
+  applyMachineLabels(document, data.machines);
   records = [];
   recordMap.clear();
   if (ready) syncSceneTeams();
@@ -1761,7 +1763,7 @@ function applySnapshot(data) {
       node.providerChip.className = `provider-pill ${agentProvider(agent)}`;
       node.label.setAttribute(
         "aria-label",
-        `Inspect ${machine.label} ${agentTitle(agent, node.agentIndex)} ${node.team.workspaceId}`,
+        `Inspect ${machineLabel(machine)} ${agentTitle(agent, node.agentIndex)} ${node.team.workspaceId}`,
       );
       node.sub.textContent = fresh ? statusLabel(agent.status) : "Signal lost";
       node.dot.className = `dot ${fresh && agent.status === "working" ? "live" : fresh ? "" : "amber"}`;
@@ -2215,7 +2217,7 @@ function animate() {
       : facts.observed
         ? "idle"
         : "unknown";
-    const labelText = `${id === "alpha" ? "Machine A" : "Machine B"} · ${facts.status}`;
+    const labelText = `${machineLabel(stateMachine(id), id)} · ${facts.status}`;
     if (resident.label.lastChild.textContent !== labelText)
       resident.label.lastChild.textContent = labelText;
     resident.label.classList.toggle(
