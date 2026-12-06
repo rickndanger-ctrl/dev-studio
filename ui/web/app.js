@@ -24,7 +24,7 @@
   function clock(t) { return new Date(t * 1000).toLocaleTimeString([], { hour12: false }); }
   function shortName(n) { const a = state.data && state.data.agents.find(x => x.name === n); return a ? a.short : (n === ROUTER ? "JEV" : "@" + n); }
   function roleOf(n) { const a = state.data && state.data.agents.find(x => x.name === n); return a ? a.role : (n === ROUTER ? "router" : "agent"); }
-  function statusWord(st) { return { working: "working", blocked: "needs you", done: "finished", idle: "ready", unknown: "starting", offline: "offline" }[st] || st; }
+  function statusWord(st) { return { working: "working", blocked: "needs you", done: "finished", idle: "ready", unknown: "starting", untracked: "running, not tracked", offline: "offline" }[st] || st; }
   function trunc(s, n) { s = (s || "").replace(/\s+/g, " ").trim(); return s.length > n ? s.slice(0, n - 1) + "…" : s; }
   function pct(p) { return Math.round((p || 0) * 100) + "%"; }
 

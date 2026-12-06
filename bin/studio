@@ -27,8 +27,9 @@ ${C_PINK}${C_BOLD}Dev Studio${C_RESET}  your AI dev team, one click away
   studio up [--codex|--claude] [--router jev|clef|rules] [--no-attach]
                           open (or reopen) the team in the studio's home (~/DevStudio)
   studio up <project>     the team on a specific project folder; --pick shows a chooser
-  studio up ... [--architect-kind claude|codex] [--main-kind claude|codex]
-                [--worker-kind claude|codex | --workers-mixed]
+  studio up ... [--architect-kind claude|codex|opencode] [--main-kind claude|codex|opencode]
+                [--worker-kind claude|codex|opencode | --workers-mixed]
+                [--opencode-model provider/model]   the model opencode seats use (or OPENCODE_MODEL in studio.conf)
                           each role's CLI; --workers-mixed gives codex, claude, codex… workers
   studio up ... [--reviewer codex|claude|none]
                           a read-only reviewer that checks each worker's "done <commit>"
@@ -173,12 +174,13 @@ role_file() { # role agent-name -> path
 
 # Tell Herdr the agent's name once it detects the session. Herdr only knows an
 # agent by its pane until it is named (herdr 0.9.3), so retry until detection.
-name_agent() { # pane name
-  local i=0
-  while [ $i -lt 60 ]; do
+name_agent() { # pane name [tries]
+  local i=0 tries=${3:-60}
+  while [ $i -lt "$tries" ]; do
     hd agent rename "$1" "$2" >/dev/null 2>&1 && return 0
     sleep 0.5; i=$((i + 1))
   done
+  [ "$tries" -lt 60 ] && return 0   # an OpenCode seat may never be detected as an agent: the pane name is enough
   warn "Herdr hasn't spotted $2 yet, so its pane shows as $1 for now."
 }
 
@@ -303,12 +305,42 @@ reviewer_cmd() {
   fi
 }
 
+# OpenCode seats. The model is set per seat with OPENCODE_CONFIG_CONTENT, so OpenCode's own config
+# is never touched (1.x has -m on the interactive view, 2.x does not; the env var works on both).
+# --standalone (2.x) gives the seat a private server so that env reaches it; 1.x has no such flag.
+# The role brief goes in with --prompt when this OpenCode has it, and is typed in afterwards when not.
+# Sign-in is OpenCode's own (`opencode auth`); the studio never reads, copies or passes a key.
+opencode_help() { [ -n "${OPENCODE_HELP:-}" ] || OPENCODE_HELP=$(opencode --help 2>&1 || true); printf '%s' "$OPENCODE_HELP"; }
+opencode_cmd() { # dir model prompt -> sets OPENCODE_CMD (and OPENCODE_LATE_PROMPT when --prompt is missing); no subshell, so both survive
+  local dir=$1 model=$2 prompt=$3 help cmd
+  OPENCODE_LATE_PROMPT=''
+  OPENCODE_CMD=
+  help=$(opencode_help)
+  cmd="cd $(printf %q "$dir") && "
+  [ -z "$model" ] || cmd="${cmd}OPENCODE_CONFIG_CONTENT=$(printf %q "$(jq -nc --arg m "$model" '{model: $m}')") "
+  cmd="${cmd}opencode"
+  case $help in *--standalone*) cmd="$cmd --standalone" ;; esac
+  case $help in
+    *--prompt*) cmd="$cmd --prompt $(printf %q "$prompt")" ;;
+    *) OPENCODE_LATE_PROMPT=$prompt ;;
+  esac
+  OPENCODE_CMD=$cmd
+}
+
 # start_agent pane label role name model kind [worktree]
 start_agent() {
   local pane=$1 label=$2 role=$3 name=$4 model=$5 kind=$6 worktree=${7:-} brief cmd dir sandbox='' adds='' real_project='' outbox='' common='' wd=''
   brief=$(role_file "$role" "$name")
   if [ "$role" = reviewer ]; then
     cmd=$(reviewer_cmd "$kind" "$model" "$name" "$brief")
+  elif [ "$kind" = opencode ]; then
+    dir=$PROJECT_DIR
+    if [ -n "$worktree" ]; then
+      if ensure_worktree "$PROJECT_DIR" "$worktree"; then dir=$PROJECT_DIR/.claude/worktrees/$worktree
+      else warn "Couldn't create the worktree for $name; it starts in the project folder instead."; fi
+    fi
+    opencode_cmd "$dir" "$model" "You are $name. Read $brief now and follow it as your role for this whole session. Then say which role you have and wait."
+    cmd=$OPENCODE_CMD
   elif [ "$kind" = codex ]; then
     # Codex has no system-prompt flag: the role brief is its first prompt. A codex worker
     # gets the same git worktree claude --worktree makes, and codex starts inside it.
@@ -365,7 +397,16 @@ start_agent() {
   fi
   hd pane rename "$pane" "$label" >/dev/null 2>&1 || true
   hd pane run "$pane" "$cmd" >/dev/null
-  name_agent "$pane" "$name"
+  # Herdr may not detect OpenCode as an agent: the board reads this list so the seat is not shown offline.
+  [ "$kind" = opencode ] && printf '%s\n' "$name" >> "$STUDIO_DIR/untracked-seats"
+  # An OpenCode with no --prompt flag gets its role brief typed in once it is up.
+  if [ "$kind" = opencode ] && [ -n "${OPENCODE_LATE_PROMPT:-}" ]; then
+    sleep "${OPENCODE_BOOT_SECONDS:-6}"
+    hd pane send-text "$pane" "$OPENCODE_LATE_PROMPT" >/dev/null 2>&1 || true
+    hd pane send-keys "$pane" Enter >/dev/null 2>&1 || true
+    OPENCODE_LATE_PROMPT=''
+  fi
+  if [ "$kind" = opencode ]; then name_agent "$pane" "$name" 6; else name_agent "$pane" "$name"; fi
 }
 
 start_pane_cmd() { # pane label command
@@ -390,7 +431,9 @@ worker_kind() {
 
 # The model a role gets for a kind: claude or codex model settings from the config.
 model_for() { # kind role -> model
-  if [ "$1" = codex ]; then
+  if [ "$1" = opencode ]; then
+    printf '%s' "${OPENCODE_MODEL:-}"
+  elif [ "$1" = codex ]; then
     case $2 in architect) printf '%s' "$CODEX_ARCHITECT_MODEL" ;; main) printf '%s' "$CODEX_MAIN_MODEL" ;; *) printf '%s' "$CODEX_WORKER_MODEL" ;; esac
   else
     case $2 in architect) printf '%s' "$ARCHITECT_MODEL" ;; main) printf '%s' "$MAIN_MODEL" ;; *) printf '%s' "$WORKER_MODEL" ;; esac
@@ -526,6 +569,7 @@ layout() {
   local ws team col router pane next n=1 left TOKEN SEAL_ENV board wk wm
   # Each up starts with fresh seals: the old files go, and codex roles get new ones.
   seal_dir_ready
+  : > "$STUDIO_DIR/untracked-seats"
   issue_seal "$PROJECT_SLUG-architect" "$KIND_ARCH"
   # The workspace's --env reaches its root pane only (probed on herdr 0.9.5: a later
   # tab and a split both saw it unset), so this token stays in the architect's pane.
@@ -538,8 +582,8 @@ layout() {
   issue_seal "$PROJECT_SLUG-main" "$KIND_MAIN"
   col=$(split "$team" right 0.45 "$PROJECT_DIR" "$SEAL_ENV")
   write_peers
-  start_agent "$team" "architect · $ARCH_M · $KIND_ARCH" architect "$PROJECT_SLUG-architect" "$ARCH_M" "$KIND_ARCH"
-  start_agent "$col" "main · $MAIN_M · $KIND_MAIN" main "$PROJECT_SLUG-main" "$MAIN_M" "$KIND_MAIN"
+  start_agent "$team" "architect · ${ARCH_M:-default model} · $KIND_ARCH" architect "$PROJECT_SLUG-architect" "$ARCH_M" "$KIND_ARCH"
+  start_agent "$col" "main · ${MAIN_M:-default model} · $KIND_MAIN" main "$PROJECT_SLUG-main" "$MAIN_M" "$KIND_MAIN"
   pane=$col
   while [ $n -le "$WORKERS" ]; do
     left=$((WORKERS - n + 1))
@@ -547,7 +591,7 @@ layout() {
     issue_seal "$PROJECT_SLUG-worker-$n" "$wk"
     next=$(split "$pane" down "$(awk -v l="$left" 'BEGIN{printf "%.2f", l/(l+1)}')" "$PROJECT_DIR" "$SEAL_ENV")
     wm=$(model_for "$wk" worker)
-    start_agent "$next" "worker-$n · $wm · $wk" worker "$PROJECT_SLUG-worker-$n" "$wm" "$wk" "worker-$n"
+    start_agent "$next" "worker-$n · ${wm:-default model} · $wk" worker "$PROJECT_SLUG-worker-$n" "$wm" "$wk" "worker-$n"
     pane=$next
     n=$((n + 1))
   done
@@ -722,7 +766,7 @@ ensure_studio_home() {
 set_label() {
   local suffix title
   suffix=$(team_suffix)
-  case $suffix in codex) title=Codex ;; claude) title=Claude ;; *) title=Mixed ;; esac
+  case $suffix in codex) title=Codex ;; claude) title=Claude ;; opencode) title=OpenCode ;; *) title=Mixed ;; esac
   if [ "${PROJECT_SLUG:-}" = studio ]; then WS_LABEL="Dev Studio · $title"
   else WS_LABEL="${PROJECT_SLUG:-studio}-$suffix"; fi
 }
@@ -746,6 +790,7 @@ cmd_up() {
         main-kind) arg_main=$a ;;
         worker-kind) arg_worker=$a ;;
         reviewer) arg_rev=$a ;;
+        opencode-model) OPENCODE_MODEL=$a ;;
       esac
       expect=''; continue
     fi
@@ -762,6 +807,9 @@ cmd_up() {
       --main-kind=*) arg_main=${a#--main-kind=} ;;
       --worker-kind) expect=worker-kind ;;
       --worker-kind=*) arg_worker=${a#--worker-kind=} ;;
+      --opencode-model) expect=opencode-model ;;
+      --opencode-model=*) OPENCODE_MODEL=${a#--opencode-model=} ;;
+      --opencode) AGENT_KIND=opencode ;;
       --workers-mixed) mixed=1 ;;
       --reviewer) expect=reviewer ;;
       --reviewer=*) arg_rev=${a#--reviewer=} ;;
@@ -773,9 +821,9 @@ cmd_up() {
   [ -z "$arg_rev" ] || REVIEWER=$arg_rev
   case $REVIEWER in none|claude|codex) ;; *) die "Unknown reviewer '$REVIEWER' (studio.conf or --reviewer). Use codex, claude or none." ;; esac
   case $ROUTER in jev|clef|rules) ;; *) die "Unknown router '$ROUTER'. Use jev, clef or rules." ;; esac
-  case $AGENT_KIND in claude|codex) ;; *) die "Unknown agent kind '$AGENT_KIND'. Use claude or codex." ;; esac
+  case $AGENT_KIND in claude|codex|opencode) ;; *) die "Unknown agent kind '$AGENT_KIND'. Use claude, codex or opencode." ;; esac
   for k in "$arg_arch" "$arg_main" "$arg_worker"; do
-    case $k in ''|claude|codex) ;; *) die "Unknown agent kind '$k'. Use claude or codex." ;; esac
+    case $k in ''|claude|codex|opencode) ;; *) die "Unknown agent kind '$k'. Use claude, codex or opencode." ;; esac
   done
   [ "$mixed" = 1 ] && [ -n "$arg_worker" ] && die "--workers-mixed and --worker-kind can't be used together."
   # Each role's kind: the default kind unless a flag names another. Workers either
@@ -1078,6 +1126,9 @@ cmd_doctor() {
   check "Herdr"       "$HERDR" "brew install herdr"
   check "Claude Code" claude   "https://code.claude.com/docs/en/setup"
   check "Codex"       codex    "npm install -g @openai/codex (only needed for --codex)"
+  if command -v opencode >/dev/null 2>&1; then ok "OpenCode"
+  elif team_uses opencode; then warn "OpenCode missing. brew install opencode"; bad=1
+  else ok "OpenCode not installed (only needed for an opencode seat: brew install opencode)"; fi
   check "jq"          jq       "brew install jq"
   check "python3"     "$PYTHON" "xcode-select --install"
   check "git"         git      "xcode-select --install"

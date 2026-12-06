@@ -201,6 +201,8 @@ Mixed teams use the same `studio up`, with role flags: `--architect-kind`, `--ma
 `--worker-kind` and `--workers-mixed`. `studio status` shows which tool each role runs. The
 [Mixed teams guide](docs/MIXED-TEAMS.md) explains when to use which.
 
+A role can also be `opencode` (`--worker-kind opencode`): use it for cloud models such as one from OpenRouter. Name the model with `--opencode-model provider/model` or `OPENCODE_MODEL` in `studio.conf` (blank uses OpenCode's own default). Sign in once with `opencode auth`; the studio never reads or passes your keys. Herdr may not detect OpenCode as an agent, so the board shows such a seat as "running, not tracked".
+
 Settings live in `~/.dev-studio/studio.conf` (`WORKERS`, models, `ROUTER`, `CLEF_URL`,
 `SOUNDS`). Per-project state (mailbox, `router.log`, `team.json`) lives in `<project>/.studio/`,
 kept out of git.

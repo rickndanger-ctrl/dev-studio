@@ -18,6 +18,17 @@ mkdir -p "$T/bin"; for a in claude codex; do printf '#!/bin/sh\n' > "$T/bin/$a";
 export PATH=$T/bin:$PATH
 export STUDIO_DATA=$HOME/.dev-studio STUDIO_CONF=$HOME/.dev-studio/studio.conf
 export STUDIO_SUPERVISOR=nohup   # never touch the real launchd from a test
+# Outward commands: anything that could reach this machine's launchd, processes, windows or sound is
+# stubbed first on PATH. The stubs only log to $T/outward.log and exit 0. launchd is per user, so a
+# throwaway HOME does not isolate it: `studio stop` and the web view run `launchctl bootout` for real otherwise.
+OUTWARD="launchctl osascript open afplay say pkill killall caffeinate brew defaults tmux gh systemctl sudo"
+mkdir -p "$T/outward"
+for cmd in $OUTWARD; do
+  printf '#!/bin/sh\necho "%s $*" >> "%s"\nexit 0\n' "$cmd" "$T/outward.log" > "$T/outward/$cmd"
+  chmod +x "$T/outward/$cmd"
+done
+: > "$T/outward.log"
+export PATH=$T/outward:$PATH
 mkdir -p "$HOME/Developer/OMAC" "$STUDIO_DATA"
 git -C "$HOME/Developer/OMAC" init -q
 # Worktrees branch from a commit, so the project needs one before any team is opened.
@@ -28,6 +39,7 @@ mkdir -p "$T/stub"
 for exe in claude codex; do printf '#!/bin/sh\nexit 0\n' > "$T/stub/$exe"; chmod +x "$T/stub/$exe"; done
 export PATH="$T/stub:$PATH"
 printf '{"projects":{"/elsewhere":{"lastCost":1}}}' > "$HOME/.claude.json"
+export PATH=$T/outward:$PATH   # the stand-in agents above were added in front: the outward stubs go back first
 pass=0; fail=0
 check() { # description, then a command that must succeed
   local d=$1; shift
@@ -174,6 +186,37 @@ check "worker starts in the project folder"  has "cd $HOME/Developer/Bare && cod
 echo "Mixed flags are checked"
 check "--workers-mixed with --worker-kind is refused" sh -c "! STUDIO_FAKE_MEM_MB=8000 '$ROOT/bin/studio' up OMAC --no-attach --workers-mixed --worker-kind codex >/dev/null 2>&1"
 check "unknown role kind is refused"          sh -c "! STUDIO_FAKE_MEM_MB=8000 '$ROOT/bin/studio' up OMAC --no-attach --main-kind gpt >/dev/null 2>&1"
+
+echo "OpenCode seats"
+# A stand-in opencode for each version's help: 1.x has --prompt and -m, 2.x has --standalone and neither.
+mkdir -p "$T/oc1" "$T/oc2"
+printf '#!/bin/sh\necho "  -m, --model   model to use"; echo "      --prompt   prompt to use"\n' > "$T/oc1/opencode"
+printf '#!/bin/sh\necho "      --standalone   private server"\n' > "$T/oc2/opencode"
+chmod +x "$T/oc1/opencode" "$T/oc2/opencode"
+: > "$MOCK_STATE"; : > "$MOCK_LOG"
+printf 'SOUNDS=0\n' > "$STUDIO_CONF"
+PATH="$T/oc1:$PATH" STUDIO_FAKE_MEM_MB=8000 "$ROOT/bin/studio" up OMAC --no-attach --worker-kind opencode --opencode-model example/model-x
+check "opencode seat starts in its worktree" has "cd $PROJECT/.claude/worktrees/worker-1 && OPENCODE_CONFIG_CONTENT="
+check "model goes in OPENCODE_CONFIG_CONTENT" has 'example/model-x'
+check "1.x gets the brief with --prompt"      has "opencode --prompt"
+check "1.x gets no --standalone"              sh -c "! grep -qF -- '--standalone' '$MOCK_LOG'"
+check "claude architect is unchanged"         has "claude --name omac-architect --model opus"
+check "kinds round trip through team.json"    jq -e '.kinds["worker-1"] == "opencode" and .kinds["worker-2"] == "opencode" and .kinds.main == "claude"' "$PROJECT/.studio/team.json"
+check "peers.json says opencode"              jq -e '.["omac-worker-1"].kind == "opencode"' "$PROJECT/.studio/peers.json"
+check "workspace labelled mixed"              has "--label omac-mixed"
+check "seat is listed for the board"          grep -qx 'omac-worker-1' "$PROJECT/.studio/untracked-seats"
+check "opencode seat gets the pane seal"      has "--env STUDIO_SEAL="
+check "no key or token in the seat command"   sh -c "! grep -F 'opencode' '$MOCK_LOG' | grep -qiE 'api[_-]?key|STUDIO_SEAL'"
+: > "$MOCK_STATE"; : > "$MOCK_LOG"
+OPENCODE_BOOT_SECONDS=0 PATH="$T/oc2:$PATH" STUDIO_FAKE_MEM_MB=8000 "$ROOT/bin/studio" up OMAC --no-attach --worker-kind opencode
+check "2.x gets --standalone"                 has "opencode --standalone"
+check "2.x without --prompt types the brief"  grep -qE "send-text .*(You are omac-worker-1|follow it as your role)" "$MOCK_LOG"
+check "no model set means no config env"     sh -c "! grep -F 'opencode --standalone' '$MOCK_LOG' | grep -qF OPENCODE_CONFIG_CONTENT"
+check "--opencode-model from studio.conf"     sh -c "printf 'SOUNDS=0\nOPENCODE_MODEL=conf/model-y\n' > '$STUDIO_CONF'; : > '$MOCK_STATE'; : > '$MOCK_LOG'; OPENCODE_BOOT_SECONDS=0 PATH='$T/oc2:$PATH' STUDIO_FAKE_MEM_MB=8000 '$ROOT/bin/studio' up OMAC --no-attach --worker-kind opencode >/dev/null 2>&1; grep -qF conf/model-y '$MOCK_LOG'"
+check "doctor says how to install opencode"   sh -c "PATH=$T/outward:/usr/bin:/bin:$T/oc1 STUDIO_FAKE_MEM_MB=8000 '$ROOT/bin/studio' doctor 2>&1 | grep -qi opencode"
+printf 'SOUNDS=0\n' > "$STUDIO_CONF"
+check "unknown kind message lists opencode"   sh -c "STUDIO_FAKE_MEM_MB=8000 '$ROOT/bin/studio' up OMAC --no-attach --main-kind gpt 2>&1 | grep -q opencode"
+
 
 echo "Web view shows each agent's kind"
 python3 "$ROOT/ui/web.py" --studio "$PROJECT/.studio" --herdr "$HERDR" --port 8796 --name test-mixed \
@@ -783,5 +826,12 @@ else
   echo "  SKIP shellcheck is not installed"
 fi
 
+echo "Nothing reaches the real launchd, processes or windows"
+for cmd in $OUTWARD; do
+  check "$cmd on PATH is the test stub"       sh -c "[ \"\$(command -v $cmd)\" = '$T/outward/$cmd' ]"
+done
+# shellcheck disable=SC2016
+check "no absolute path to an outward command in the code" sh -c "! grep -rEn '(/bin|/usr/bin|/usr/sbin|/sbin|/opt/homebrew/bin)/(launchctl|osascript|open|pkill|killall|brew|afplay)' '$ROOT/bin' '$ROOT/lib' '$ROOT/ui' '$ROOT/router' '$ROOT/install.sh'"
+check "studio stop reached the launchctl stub, not launchd" grep -q '^launchctl bootout' "$T/outward.log"
 echo; echo "$pass passed, $fail failed"
 [ "$fail" = 0 ]

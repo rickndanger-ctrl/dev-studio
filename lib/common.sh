@@ -78,6 +78,7 @@ load_config() {
   CODEX_ARCHITECT_MODEL=gpt-6.1-sol   # Codex models (your ~/.codex/config.toml default)
   CODEX_MAIN_MODEL=gpt-6.1-sol
   CODEX_WORKER_MODEL=gpt-6.1-sol
+  OPENCODE_MODEL=''            # opencode seats: provider/model, e.g. openrouter/nvidia/nemotron-3.5-super-vl:free; blank = OpenCode's own default. Sign in with `opencode auth`.
   CODEX_SANDBOX=''            # codex --sandbox for codex roles: read-only | workspace-write | danger-full-access; blank = codex's default
   REVIEWER=none               # codex | claude | none: the read-only reviewer every team gets (`studio up --reviewer` overrides)
   WEB_PORT=8790               # the board as a web page (studio web): loopback and Tailscale only
