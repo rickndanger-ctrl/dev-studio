@@ -42,6 +42,11 @@ ${C_PINK}${C_BOLD}Dev Studio${C_RESET}  your AI dev team, one click away
   studio web              the board as a web page for your phone or laptop (kept up by launchd)
   studio doctor           check that everything is installed
   studio stop             stop the studio and every agent in it
+  studio --team codex <command> ...
+                          one project can run a claude team and a codex (or opencode) team side by side:
+                          the claude team keeps .studio, another kind uses .studio/teams/<kind>. --team
+                          says which one a command means (send, ask, board, router, status, stop...).
+                          A seat's own folder already tells it, so agents need no flag.
 EOF
 }
 
@@ -197,7 +202,7 @@ record_seal_project() {
 role_file() { # role agent-name -> path
   local out="$STUDIO_DATA/run/$2.md"
   mkdir -p "$STUDIO_DATA/run"
-  sed -e "s/<project>/$PROJECT_SLUG/g" -e "s/<me>/$2/g" -e "s#<studio-dir>#$STUDIO_DIR#g" "$STUDIO_HOME/roles/$1.md" > "$out"
+  sed -e "s/<project>/$TEAM_PREFIX/g" -e "s/<me>/$2/g" -e "s#<studio-dir>#$STUDIO_DIR#g" "$STUDIO_HOME/roles/$1.md" > "$out"
   [ -f "$STUDIO_HOME/LESSONS.md" ] && { printf '\n\n'; cat "$STUDIO_HOME/LESSONS.md"; } >> "$out"
   printf '%s' "$out"
 }
@@ -327,7 +332,7 @@ codex_writable_grants() { # real-project studio-dir name
 # It never sends messages: the router relays its verdict. kind model name brief -> command
 reviewer_cmd() {
   if [ "$1" = codex ]; then
-    printf 'cd %s && codex -m %s --sandbox read-only%s -c check_for_update_on_startup=false %s' "$(printf %q "$PROJECT_DIR")" "$2" "${CODEX_NO_DAEMON:-}" \
+    printf 'cd %s && codex -m %s --sandbox read-only%s -c check_for_update_on_startup=false %s' "$(printf %q "$WORK_DIR")" "$2" "${CODEX_NO_DAEMON:-}" \
       "$(printf %q "You are $3. Read $4 now and follow it as your role for this whole session. Then say which role you have and wait.")"
   else
     printf 'claude --name %s --model %s --permission-mode plan --settings %s --append-system-prompt-file %s' \
@@ -364,9 +369,9 @@ start_agent() {
   if [ "$role" = reviewer ]; then
     cmd=$(reviewer_cmd "$kind" "$model" "$name" "$brief")
   elif [ "$kind" = opencode ]; then
-    dir=$PROJECT_DIR
+    dir=$WORK_DIR
     if [ -n "$worktree" ]; then
-      if ensure_worktree "$PROJECT_DIR" "$worktree"; then dir=$PROJECT_DIR/.claude/worktrees/$worktree
+      if ensure_worktree "$WORK_DIR" "$worktree"; then dir=$WORK_DIR/.claude/worktrees/$worktree
       else warn "Couldn't create the worktree for $name; it starts in the project folder instead."; fi
     fi
     opencode_cmd "$dir" "$model" "You are $name. Read $brief now and follow it as your role for this whole session. Then say which role you have and wait."
@@ -374,10 +379,10 @@ start_agent() {
   elif [ "$kind" = codex ]; then
     # Codex has no system-prompt flag: the role brief is its first prompt. A codex worker
     # gets the same git worktree claude --worktree makes, and codex starts inside it.
-    dir=$PROJECT_DIR
+    dir=$WORK_DIR
     if [ -n "$worktree" ]; then
-      if ensure_worktree "$PROJECT_DIR" "$worktree"; then
-        dir=$PROJECT_DIR/.claude/worktrees/$worktree
+      if ensure_worktree "$WORK_DIR" "$worktree"; then
+        dir=$WORK_DIR/.claude/worktrees/$worktree
       else
         warn "Couldn't create the worktree for $name; it starts in the project folder instead."
       fi
@@ -390,7 +395,7 @@ start_agent() {
     # (or .studio) that is a symlink to somewhere else gets no grant at all.
     real_project=$(cd "$PROJECT_DIR" 2>/dev/null && pwd -P)
     outbox=$(cd "$STUDIO_DIR/mail/outbox" 2>/dev/null && pwd -P)
-    if [ -n "$real_project" ] && [ "$outbox" = "$real_project/.studio/mail/outbox" ]; then
+    if [ -n "$real_project" ] && [ "$outbox" = "$real_project/${STUDIO_DIR#"$PROJECT_DIR"/}/mail/outbox" ]; then
       adds="--add-dir $(printf %q "$outbox")"
     else
       adds=''
@@ -404,8 +409,8 @@ start_agent() {
     # create work with this grant. Branch and tag delete still prompt (they need
     # .git/packed-refs.lock). commit and reset print a harmless packed-refs.lock warning.
     if [ -n "$worktree" ] && [ -n "$real_project" ]; then
-      common=$(cd "$PROJECT_DIR" 2>/dev/null && git rev-parse --git-common-dir 2>/dev/null) || common=''
-      case $common in ''|/*) ;; *) common="$PROJECT_DIR/$common" ;; esac
+      common=$(cd "$WORK_DIR" 2>/dev/null && git rev-parse --git-common-dir 2>/dev/null) || common=''
+      case $common in ''|/*) ;; *) common="$WORK_DIR/$common" ;; esac
       [ -n "$common" ] && common=$(cd "$common" 2>/dev/null && pwd -P) || common=''
       if [ -n "$common" ] && [ "$common" = "$real_project/.git" ]; then
         mkdir -p "$common/objects" "$common/refs" "$common/logs" 2>/dev/null
@@ -535,21 +540,22 @@ pick_models() { # architect-kind main-kind worker-kind
 # The router and board need to know who is on the team and what each one does.
 write_peers() {
   local n=1 json k
-  json="{\"$PROJECT_SLUG-architect\":{\"role\":\"architect: plans, audits, signs off before merge\",\"model\":\"$ARCH_M\",\"kind\":\"$KIND_ARCH\"},"
-  json="$json\"$PROJECT_SLUG-main\":{\"role\":\"main session: builds the feature, syncs schemas, patches dependents\",\"model\":\"$MAIN_M\",\"kind\":\"$KIND_MAIN\"}"
+  json="{\"$TEAM_PREFIX-architect\":{\"role\":\"architect: plans, audits, signs off before merge\",\"model\":\"$ARCH_M\",\"kind\":\"$KIND_ARCH\"},"
+  json="$json\"$TEAM_PREFIX-main\":{\"role\":\"main session: builds the feature, syncs schemas, patches dependents\",\"model\":\"$MAIN_M\",\"kind\":\"$KIND_MAIN\"}"
   while [ $n -le "$WORKERS" ]; do
     k=$(worker_kind "$n")
-    json="$json,\"$PROJECT_SLUG-worker-$n\":{\"role\":\"worker $n: small delegated tasks in its own worktree\",\"model\":\"$(model_for "$k" worker)\",\"kind\":\"$k\"}"
+    json="$json,\"$TEAM_PREFIX-worker-$n\":{\"role\":\"worker $n: small delegated tasks in its own worktree\",\"model\":\"$(model_for "$k" worker)\",\"kind\":\"$k\"}"
     n=$((n + 1))
   done
   if [ "${REVIEWER:-none}" != none ]; then
     # The role says it takes no messages, so the router sends it only the review requests.
-    json="$json,\"$PROJECT_SLUG-reviewer\":{\"role\":\"reviewer: reads each worker's done commit and reports REVIEW PASS, CHANGES or BLOCK; takes no other messages\",\"model\":\"$(model_for "$REVIEWER" reviewer)\",\"kind\":\"$REVIEWER\"}"
+    json="$json,\"$TEAM_PREFIX-reviewer\":{\"role\":\"reviewer: reads each worker's done commit and reports REVIEW PASS, CHANGES or BLOCK; takes no other messages\",\"model\":\"$(model_for "$REVIEWER" reviewer)\",\"kind\":\"$REVIEWER\"}"
   fi
   printf '%s}\n' "$json" | jq . > "$STUDIO_DIR/peers.json"
   jq -n --arg k "$AGENT_KIND" --arg r "$ROUTER" --arg a "$ARCH_M" --arg m "$MAIN_M" --arg w "$WORKER_M" --argjson n "$WORKERS" \
     --arg ka "$KIND_ARCH" --arg km "$KIND_MAIN" --argjson kinds "$(team_kinds_json)" --arg rv "$REVIEWER" \
-    '{kind: $k, router: $r, arch_model: $a, main_model: $m, worker_model: $w, workers: $n, reviewer: $rv,
+    --arg pp "$TEAM_PREFIX" --arg wd "$WORK_DIR" --arg tk "${TEAM_KIND:-claude}" \
+    '{kind: $k, team: $tk, peer_prefix: $pp, work_dir: $wd, router: $r, arch_model: $a, main_model: $m, worker_model: $w, workers: $n, reviewer: $rv,
       kinds: ({architect: $ka, main: $km} + $kinds)}' > "$STUDIO_DIR/team.json"
 }
 
@@ -622,41 +628,41 @@ layout() {
   # Each up starts with fresh seals: the old files go, and codex roles get new ones.
   seal_dir_ready
   : > "$STUDIO_DIR/untracked-seats"
-  issue_seal "$PROJECT_SLUG-architect" "$KIND_ARCH"
+  issue_seal "$TEAM_PREFIX-architect" "$KIND_ARCH"
   # The workspace's --env reaches its root pane only (probed on herdr 0.9.5: a later
   # tab and a split both saw it unset), so this token stays in the architect's pane.
   # shellcheck disable=SC2046
-  set -- $(new_workspace "$WS_LABEL" "$PROJECT_DIR" "$SEAL_ENV")
+  set -- $(new_workspace "$WS_LABEL" "$WORK_DIR" "$SEAL_ENV")
   ws=$1; team=$2
   hd tab rename "$ws:t1" team >/dev/null 2>&1 || true
-  board=$(new_tab "$ws" board "$PROJECT_DIR")
-  issue_seal "$PROJECT_SLUG-main" "$KIND_MAIN"
-  col=$(split "$team" right 0.45 "$PROJECT_DIR" "$SEAL_ENV")
+  board=$(new_tab "$ws" board "$WORK_DIR")
+  issue_seal "$TEAM_PREFIX-main" "$KIND_MAIN"
+  col=$(split "$team" right 0.45 "$WORK_DIR" "$SEAL_ENV")
   write_peers
-  start_pane_cmd "$board" "board" "$(printf %q "$STUDIO_HOME/bin/studio") board $(printf %q "$PROJECT_DIR")"
-  start_agent "$team" "architect · ${ARCH_M:-default model} · $KIND_ARCH" architect "$PROJECT_SLUG-architect" "$ARCH_M" "$KIND_ARCH"
-  start_agent "$col" "main · ${MAIN_M:-default model} · $KIND_MAIN" main "$PROJECT_SLUG-main" "$MAIN_M" "$KIND_MAIN"
+  start_pane_cmd "$board" "board" "$(printf %q "$STUDIO_HOME/bin/studio") ${TEAM_KIND:+--team $TEAM_KIND }board $(printf %q "$PROJECT_DIR")"
+  start_agent "$team" "architect · ${ARCH_M:-default model} · $KIND_ARCH" architect "$TEAM_PREFIX-architect" "$ARCH_M" "$KIND_ARCH"
+  start_agent "$col" "main · ${MAIN_M:-default model} · $KIND_MAIN" main "$TEAM_PREFIX-main" "$MAIN_M" "$KIND_MAIN"
   pane=$col
   while [ $n -le "$WORKERS" ]; do
     left=$((WORKERS - n + 1))
     wk=$(worker_kind "$n")
-    issue_seal "$PROJECT_SLUG-worker-$n" "$wk"
-    next=$(split "$pane" down "$(awk -v l="$left" 'BEGIN{printf "%.2f", l/(l+1)}')" "$PROJECT_DIR" "$SEAL_ENV")
+    issue_seal "$TEAM_PREFIX-worker-$n" "$wk"
+    next=$(split "$pane" down "$(awk -v l="$left" 'BEGIN{printf "%.2f", l/(l+1)}')" "$WORK_DIR" "$SEAL_ENV")
     wm=$(model_for "$wk" worker)
-    start_agent "$next" "worker-$n · ${wm:-default model} · $wk" worker "$PROJECT_SLUG-worker-$n" "$wm" "$wk" "worker-$n"
+    start_agent "$next" "worker-$n · ${wm:-default model} · $wk" worker "$TEAM_PREFIX-worker-$n" "$wm" "$wk" "$(worker_tree "$n")"
     pane=$next
     n=$((n + 1))
   done
   if [ "${REVIEWER:-none}" != none ]; then
     # The reviewer gets a token the router holds, but no seal in its pane: only the router's
     # review child is given it, so the reviewer cannot sign a studio send.
-    issue_token "$PROJECT_SLUG-reviewer"
-    next=$(split "$pane" down 0.5 "$PROJECT_DIR")
-    start_agent "$next" "reviewer · $(model_for "$REVIEWER" reviewer) · $REVIEWER" reviewer "$PROJECT_SLUG-reviewer" "$(model_for "$REVIEWER" reviewer)" "$REVIEWER"
+    issue_token "$TEAM_PREFIX-reviewer"
+    next=$(split "$pane" down 0.5 "$WORK_DIR")
+    start_agent "$next" "reviewer · $(model_for "$REVIEWER" reviewer) · $REVIEWER" reviewer "$TEAM_PREFIX-reviewer" "$(model_for "$REVIEWER" reviewer)" "$REVIEWER"
   fi
   # The router pane is split last so its environment can carry every token.
-  router=$(split "$team" down 0.25 "$PROJECT_DIR" "STUDIO_TOKENS=$TOKENS_JSON")
-  start_pane_cmd "$router" "router · $ROUTER" "$(printf %q "$STUDIO_HOME/bin/studio") router $(printf %q "$PROJECT_DIR")"
+  router=$(split "$team" down 0.25 "$WORK_DIR" "STUDIO_TOKENS=$TOKENS_JSON")
+  start_pane_cmd "$router" "router · $ROUTER" "$(printf %q "$STUDIO_HOME/bin/studio") ${TEAM_KIND:+--team $TEAM_KIND }router $(printf %q "$PROJECT_DIR")"
   hd tab focus "$ws:t1" >/dev/null 2>&1 || true
   WS_ID=$ws
 }
@@ -821,17 +827,87 @@ set_label() {
   local suffix title
   suffix=$(team_suffix)
   case $suffix in codex) title=Codex ;; claude) title=Claude ;; opencode) title=OpenCode ;; *) title=Mixed ;; esac
+  # A second team (codex, opencode) is named by its own kind, even if one of its roles runs another CLI.
+  [ -z "${TEAM_KIND:-}" ] || { suffix=$TEAM_KIND; case $suffix in codex) title=Codex ;; opencode) title=OpenCode ;; *) title=$suffix ;; esac; }
   if [ "${PROJECT_SLUG:-}" = studio ]; then WS_LABEL="Dev Studio · $title"
   else WS_LABEL="${PROJECT_SLUG:-studio}-$suffix"; fi
 }
 
-set_project() { # project-arg
+# --- Teams side by side ---------------------------------------------------------------
+# One project can run one team per kind. The default (claude) team keeps <project>/.studio exactly
+# as before. Another kind gets its own folder, <project>/.studio/teams/<kind>, with its own
+# mailbox, team.json, peers.json, router log, seals and worktrees, and its own agent names
+# (<project>-<kind>-architect ...). Its seats work in <project>/.studio/worktrees/<kind>, a git
+# worktree, so the folder a seat runs in tells every command which team it belongs to.
+valid_team_kind() { case $1 in claude|codex|opencode) return 0 ;; *) return 1 ;; esac; }
+
+# Which team a command means when no up-flag says so: --team, then STUDIO_TEAM, then the default
+# team, or the only team a project has when it has no default one.
+team_kind_for() { # project-dir -> kind ("claude" for the default team)
+  local p=$1 k found='' n=0
+  k=${TEAM_FLAG:-${STUDIO_TEAM:-}}
+  if [ -n "$k" ]; then valid_team_kind "$k" || die "Unknown team '$k'. Use claude, codex or opencode."; printf '%s' "$k"; return 0; fi
+  if [ ! -f "$p/.studio/peers.json" ]; then
+    for k in codex opencode; do
+      [ -f "$p/.studio/teams/$k/peers.json" ] && { found=$k; n=$((n + 1)); }
+    done
+    [ "$n" = 1 ] && { printf '%s' "$found"; return 0; }
+  fi
+  printf 'claude'
+}
+
+set_project() { # project-arg [team-kind]
+  local kind=${2:-}
   PROJECT_DIR=$(resolve_project "$1")
   [ -n "$PROJECT_DIR" ] || die "Can't find project '$1' (looked in $PROJECTS_DIR)"
-  STUDIO_DIR=$PROJECT_DIR/.studio
+  [ -n "$kind" ] || kind=$(team_kind_for "$PROJECT_DIR")
   if [ "$PROJECT_DIR" = "$STUDIO_WORKSPACE" ]; then PROJECT_SLUG=studio
   else PROJECT_SLUG=$(slug "$(basename "$PROJECT_DIR")"); fi
+  if [ "$kind" = claude ]; then
+    TEAM_KIND=''
+    STUDIO_DIR=$PROJECT_DIR/.studio
+    TEAM_PREFIX=$PROJECT_SLUG
+    WORK_DIR=$PROJECT_DIR
+  else
+    TEAM_KIND=$kind
+    STUDIO_DIR=$PROJECT_DIR/.studio/teams/$kind
+    TEAM_PREFIX=$PROJECT_SLUG-$kind
+    WORK_DIR=$PROJECT_DIR/.studio/worktrees/$kind
+  fi
   set_label
+}
+
+# The folder a team's seats work in. The default team works in the project itself. A second team
+# gets a git worktree of its own (reused when it is already there), so its seats never share a
+# folder, and never a mailbox, with another team.
+# True when the team's worktree folder exists and is its own git checkout (paths compared as real paths).
+team_workdir_ready() {
+  local real top
+  real=$(cd "$WORK_DIR" 2>/dev/null && pwd -P) || return 1
+  top=$(git -C "$WORK_DIR" rev-parse --show-toplevel 2>/dev/null) || return 1
+  [ "$real" = "$top" ]
+}
+
+ensure_team_workdir() {
+  [ -n "$TEAM_KIND" ] || return 0
+  local branch h
+  if team_workdir_ready; then return 0; fi
+  h=$(printf '%s' "$PROJECT_DIR" | cksum | cut -d' ' -f1)
+  branch=$(printf 'studio-%s-%06x' "$TEAM_KIND" $((h % 16777216)))
+  mkdir -p "$(dirname "$WORK_DIR")"
+  if git -C "$PROJECT_DIR" rev-parse --verify -q "$branch" >/dev/null 2>&1; then
+    git -C "$PROJECT_DIR" worktree add -q "$WORK_DIR" "$branch" >/dev/null 2>&1 || true
+  else
+    git -C "$PROJECT_DIR" worktree add -q -b "$branch" "$WORK_DIR" >/dev/null 2>&1 || true
+  fi
+  team_workdir_ready \
+    || die "The $TEAM_KIND team needs a git project with a commit: it works in its own worktree, $WORK_DIR. The team was not started."
+}
+
+# The worktree name of a worker: unchanged for the default team, prefixed for a second team so two
+# teams never reuse one branch.
+worker_tree() { # n
+  if [ -n "$TEAM_KIND" ]; then printf '%s-worker-%s' "$TEAM_PREFIX" "$1"; else printf 'worker-%s' "$1"; fi
 }
 
 cmd_up() {
@@ -913,12 +989,16 @@ cmd_up() {
     ensure_studio_home
     arg=$STUDIO_WORKSPACE
   fi
-  set_project "$arg"
+  if [ -n "$TEAM_FLAG" ] && [ "$TEAM_FLAG" != "$AGENT_KIND" ]; then
+    die "--team $TEAM_FLAG does not match the agent kind $AGENT_KIND. Use --$TEAM_FLAG instead."
+  fi
+  set_project "$arg" "$AGENT_KIND"
   pick_models "$KIND_ARCH" "$KIND_MAIN" "$KIND_WORKER"
   set_config LAST_PROJECT "$PROJECT_DIR"
   set_config AGENT_KIND "$AGENT_KIND"
   set_config ROUTER "$ROUTER"
   prepare_studio_dir
+  ensure_team_workdir
   trust_project
 
   ensure_server
@@ -1036,31 +1116,53 @@ cmd_router() {
 # Agents call `studio send` from inside the project (or a worktree under it), so
 # the mailbox is found by walking up from the current folder. The last-opened
 # project is only a fallback, so two teams on two projects never cross wires.
-find_project_from_cwd() {
-  local d=$PWD
+# A seat of a second team works in <project>/.studio/worktrees/<kind>, and that folder
+# names its team, so a codex seat can never write into the claude team's mailbox. An
+# explicit --team wins; the folder comes next; STUDIO_TEAM (a hint, which can be stale) last.
+# Sets FOUND_DIR (the project) and FOUND_KIND (the team, empty when it is not known).
+locate_team_from_cwd() {
+  local d=$PWD proj rest k
+  FOUND_DIR=''; FOUND_KIND=${TEAM_FLAG:-}
+  if [ -z "$FOUND_KIND" ]; then
+    case $PWD in
+      */.studio/worktrees/*)
+        proj=${PWD%%/.studio/worktrees/*}; rest=${PWD#*/.studio/worktrees/}; k=${rest%%/*}
+        if valid_team_kind "$k" && [ -f "$proj/.studio/teams/$k/peers.json" ]; then
+          FOUND_DIR=$proj; FOUND_KIND=$k; return 0
+        fi ;;
+    esac
+    FOUND_KIND=${STUDIO_TEAM:-}
+  fi
+  [ -z "$FOUND_KIND" ] || valid_team_kind "$FOUND_KIND" || die "Unknown team '$FOUND_KIND'. Use claude, codex or opencode."
   while [ "$d" != / ] && [ -n "$d" ]; do
-    [ -f "$d/.studio/peers.json" ] && { printf '%s' "$d"; return 0; }
+    k=${FOUND_KIND:-$(team_kind_for "$d")}
+    if [ "$k" = claude ]; then
+      [ -f "$d/.studio/peers.json" ] && { FOUND_DIR=$d; FOUND_KIND=$k; return 0; }
+    else
+      [ -f "$d/.studio/teams/$k/peers.json" ] && { FOUND_DIR=$d; FOUND_KIND=$k; return 0; }
+    fi
     d=$(dirname "$d")
   done
-  [ -n "${LAST_PROJECT:-}" ] && printf '%s' "$LAST_PROJECT"
+  [ -n "${LAST_PROJECT:-}" ] && FOUND_DIR=$LAST_PROJECT
+  return 0
 }
 
 cmd_send() { # from to text...
   [ $# -ge 3 ] || die "Usage: studio send FROM @TO|auto \"note\""
   local from=$1 to=$2 dir; shift 2
-  dir=$(find_project_from_cwd)
+  locate_team_from_cwd; dir=$FOUND_DIR
   [ -n "$dir" ] || die "No studio project here (no .studio folder above $PWD)."
-  set_project "$dir"
+  set_project "$dir" "$FOUND_KIND"
   "$PYTHON" "$STUDIO_HOME/router/router.py" send --studio "$STUDIO_DIR" --from "$from" --to "$to" --text "$*"
 }
 
 cmd_ask() {
   local dir
-  dir=$(find_project_from_cwd)
+  locate_team_from_cwd; dir=$FOUND_DIR
   [ -n "$dir" ] || die "No studio project here (no .studio folder above $PWD)."
-  set_project "$dir"; load_team
+  set_project "$dir" "$FOUND_KIND"; load_team
   export ROUTER CLEF_URL
-  "$PYTHON" "$STUDIO_HOME/router/router.py" ask --studio "$STUDIO_DIR" --from "${STUDIO_AGENT:-$PROJECT_SLUG-main}" --to "${STUDIO_TO:-auto}" --text "$*"
+  "$PYTHON" "$STUDIO_HOME/router/router.py" ask --studio "$STUDIO_DIR" --from "${STUDIO_AGENT:-$TEAM_PREFIX-main}" --to "${STUDIO_TO:-auto}" --text "$*"
 }
 
 # The reviewer's recent pane text, unwrapped, one line per row. Empty if Herdr can't read it.
@@ -1100,11 +1202,11 @@ cmd_review() {
   [ -n "$commit" ] || die "Usage: studio review <commit>"
   case $commit in *[!0-9a-fA-F]*) die "A commit is a hash of 7 to 40 hex characters: $commit" ;; esac
   [ ${#commit} -ge 7 ] && [ ${#commit} -le 40 ] || die "A commit is a hash of 7 to 40 hex characters: $commit"
-  dir=$(find_project_from_cwd)
+  locate_team_from_cwd; dir=$FOUND_DIR
   [ -n "$dir" ] || die "No studio project here (no .studio folder above $PWD)."
-  set_project "$dir"; load_team
+  set_project "$dir" "$FOUND_KIND"; load_team
   [ "$REVIEWER" != none ] || die "This team has no reviewer. Start one with: studio up --reviewer codex"
-  reviewer=$PROJECT_SLUG-reviewer; architect=$PROJECT_SLUG-architect
+  reviewer=$TEAM_PREFIX-reviewer; architect=$TEAM_PREFIX-architect
   if [ "${STUDIO_REVIEW_FROM_ROUTER:-0}" != 1 ]; then
     # Typed by hand: the reviewer never sees this pane's seal. Ask the router instead, signed with
     # this pane's own seal (the sender is STUDIO_AGENT, default the architect), and let it start
@@ -1220,16 +1322,39 @@ cmd_doctor() {
 # Stopping ends every agent, so no seal may stay on disk: remove the seal folder of exactly the
 # projects recorded when their seal files were written.
 clear_seals() {
-  local list="$STUDIO_DATA/run/seal-projects" p
+  local list="$STUDIO_DATA/run/seal-projects" p t
   [ -f "$list" ] || return 0
   while IFS= read -r p; do
-    [ -n "$p" ] && rm -rf -- "$p/.studio/seals"
+    [ -n "$p" ] || continue
+    rm -rf -- "$p/.studio/seals"
+    for t in codex opencode; do rm -rf -- "$p/.studio/teams/$t/seals"; done
   done < "$list"
   rm -f -- "$list"
   return 0
 }
 
+# studio --team codex stop: close only that team's workspace and remove only its seals; the
+# server, and every other team in it, keep running.
+cmd_stop_team() {
+  local ws a
+  locate_team_from_cwd
+  [ -n "$FOUND_DIR" ] || die "Which project? Run it inside the project, or open it with studio up first."
+  set_project "$FOUND_DIR" "$FOUND_KIND"
+  printf 'Stop the %s team and its agents? The other team keeps running. [y/N] ' "$TEAM_PREFIX"
+  read -r a
+  case $a in
+    y|Y|yes)
+      ws=$(find_workspace "$WS_LABEL") || die "Couldn't uniquely identify the $TEAM_PREFIX workspace; nothing was closed."
+      [ -n "$ws" ] || die "The $TEAM_PREFIX team is not running."
+      hd workspace close "$ws" >/dev/null 2>&1 || die "Herdr would not close the $TEAM_PREFIX workspace."
+      rm -rf -- "$STUDIO_DIR/seals"
+      ok "The $TEAM_PREFIX team stopped." ;;
+    *) say "Left running." ;;
+  esac
+}
+
 cmd_stop() {
+  [ -z "$TEAM_FLAG" ] || { cmd_stop_team; return; }
   printf 'Stop the studio and every agent in it? [y/N] '
   read -r a
   case $a in
@@ -1243,6 +1368,13 @@ cmd_stop() {
 }
 
 load_config
+# --team claude|codex|opencode comes before the command and picks which of a project's teams it means.
+TEAM_FLAG=''
+case ${1:-} in
+  --team) [ $# -ge 2 ] || die "--team needs a value."; TEAM_FLAG=$2; shift 2 ;;
+  --team=*) TEAM_FLAG=${1#--team=}; shift ;;
+esac
+[ -z "$TEAM_FLAG" ] || valid_team_kind "$TEAM_FLAG" || die "Unknown team '$TEAM_FLAG'. Use claude, codex or opencode."
 case ${1:-help} in
   up)     shift; cmd_up "$@" ;;
   status) shift; cmd_status "$@" ;;

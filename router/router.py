@@ -439,6 +439,17 @@ def keep_brief(s, worker, sender, text):
     write_brief(s, worker, read_brief(s, worker) + "[from @%s] %s\n" % (sender, text))
 
 
+def team_cwd(studio_dir):
+    """The folder a review runs in. The default team's is the project; another team's is its own
+    worktree, <project>/.studio/worktrees/<kind>, which is what tells `studio` which team it is."""
+    parent = os.path.dirname(os.path.normpath(studio_dir))
+    if os.path.basename(parent) == "teams" and os.path.basename(os.path.dirname(parent)) == ".studio":
+        project = os.path.dirname(os.path.dirname(parent))
+        folder = os.path.join(project, ".studio", "worktrees", os.path.basename(os.path.normpath(studio_dir)))
+        return folder if os.path.isdir(folder) else project
+    return os.path.dirname(os.path.normpath(studio_dir))
+
+
 def start_review(s, reviewer, commit, tokens, brief=""):
     """Start `studio review <commit>` in the background. The child gets the reviewer's own token
     (from the router's map, never from a pane), so its relay is verified as from the reviewer.
@@ -450,7 +461,7 @@ def start_review(s, reviewer, commit, tokens, brief=""):
     running = REVIEWS.get(commit)
     if running is not None and running.poll() is None:
         return "already running"
-    project = os.path.dirname(s.dir)
+    project = team_cwd(s.dir)
     env = dict(os.environ, STUDIO_SEAL=tokens.get(reviewer, ""), PWD=project, STUDIO_REVIEW_FROM_ROUTER="1",
                STUDIO_REVIEW_BRIEF=brief[-BRIEF_MAX:])
     try:

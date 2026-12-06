@@ -42,6 +42,10 @@
     chip("rate", d.router.rate_per_min + "/min", "messages in the last minute");
     chip("queued", String(d.mail.queued), "messages waiting for the router");
     chip("memory", Math.round(d.mem_free_mb / 1024 * 10) / 10 + " GB free");
+    if (d.teams) {
+      chip("team", d.teams.this, "the team this page shows");
+      for (const o of d.teams.others || []) chip(o.team + " team", o.seats + " seats · " + o.queued + " queued", "a second team in this project, with its own mailbox");
+    }
     if (d.peer) { const c = el("span", "chip"); const a = el("a", null, d.peer.name + " →"); a.href = d.peer.url; c.append(a); chips.append(c); }
   }
 

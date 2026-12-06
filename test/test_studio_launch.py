@@ -46,21 +46,21 @@ class LaunchTests(unittest.TestCase):
     def test_codex_launch_suppresses_updates_and_records_exact_role_binding(self):
         result = self.run_studio("up", str(self.project), "--codex", "--no-attach")
         self.assertEqual(result.returncode, 0, result.stderr)
-        peers = json.loads((self.project / ".studio/peers.json").read_text())
+        peers = json.loads((self.project / ".studio/teams/codex/peers.json").read_text())
         for name, peer in peers.items():
             self.assertTrue(peer.get("pane_id"), name)
             self.assertEqual(peer["workspace_id"], "w1")
             command = peer["launch_command"]
             self.assertIn("-c check_for_update_on_startup=false", command)
             self.assertIn(name + ".md", command)
-        team = json.loads((self.project / ".studio/team.json").read_text())
+        team = json.loads((self.project / ".studio/teams/codex/team.json").read_text())
         self.assertEqual(set(team["services"]), {"board", "router"})
 
     def test_readonly_codex_reviewer_also_suppresses_updates(self):
         result = self.run_studio("up", str(self.project), "--codex", "--reviewer", "codex", "--no-attach")
         self.assertEqual(result.returncode, 0, result.stderr)
         lines = (self.base / "log").read_text().splitlines()
-        launch = next(line for line in lines if "pane run" in line and "fixture-reviewer.md" in line)
+        launch = next(line for line in lines if "pane run" in line and "fixture-codex-reviewer.md" in line)
         self.assertIn("-c check_for_update_on_startup=false", launch)
         self.assertIn("--sandbox read-only", launch)
 
@@ -87,7 +87,7 @@ class LaunchTests(unittest.TestCase):
         self.env["FIXTURE_NO_DAEMON"] = "1"
         result = self.run_studio("up", str(self.project), "--codex", "--reviewer", "codex", "--no-attach")
         self.assertEqual(result.returncode, 0, result.stderr)
-        peers = json.loads((self.project / ".studio/peers.json").read_text())
+        peers = json.loads((self.project / ".studio/teams/codex/peers.json").read_text())
         self.assertTrue(all("--no-daemon" in peer["launch_command"] for peer in peers.values()))
 
     def test_ambiguous_workspace_label_is_not_chosen(self):
@@ -104,7 +104,7 @@ class LaunchTests(unittest.TestCase):
     def test_selected_workspace_must_match_saved_peer_and_service_bindings(self):
         result = self.run_studio("up", str(self.project), "--codex", "--no-attach")
         self.assertEqual(result.returncode, 0, result.stderr)
-        studio = self.project / ".studio"
+        studio = self.project / ".studio" / "teams" / "codex"
         original_peers = (studio / "peers.json").read_text()
         original_team = (studio / "team.json").read_text()
         state = self.base / "state"

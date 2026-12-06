@@ -118,6 +118,34 @@ def agents(herdr):
         return {}
 
 
+def team_root(studio):
+    """(project folder, team) for a team folder: <project>/.studio is the default (claude) team and
+    <project>/.studio/teams/<kind> is another one."""
+    studio = os.path.normpath(studio)
+    parent = os.path.dirname(studio)
+    if os.path.basename(parent) == "teams" and os.path.basename(os.path.dirname(parent)) == ".studio":
+        return os.path.dirname(os.path.dirname(parent)), os.path.basename(studio)
+    return os.path.dirname(studio), "claude"
+
+
+def other_teams(studio):
+    """The project's other teams, side by side with this one: [{team, seats, queued}]. Each team keeps
+    its own folder, so this only reads their rosters and mailboxes; it never writes."""
+    project, mine = team_root(studio)
+    found = []
+    for team, folder in [("claude", os.path.join(project, ".studio"))] + [
+            (k, os.path.join(project, ".studio", "teams", k)) for k in ("codex", "opencode")]:
+        if team == mine or not os.path.isfile(os.path.join(folder, "peers.json")):
+            continue
+        try:
+            with open(os.path.join(folder, "peers.json")) as f:
+                seats = len(json.load(f))
+        except (OSError, ValueError, TypeError):
+            seats = 0
+        found.append({"team": team, "seats": seats, "queued": count(os.path.join(folder, "mail", "outbox"))})
+    return found
+
+
 def untracked_seats(studio):
     """Seats Herdr cannot detect as agents (OpenCode): `studio up` lists them in <studio>/untracked-seats."""
     try:
@@ -314,7 +342,11 @@ def render(a, frame, cols, rows_avail):
     last = routes[-1] if routes else None
     last_model = next((r for r in reversed(routes) if "p_peer" in r), None)
     deliveries = [r for r in log if r.get("kind") in ("delivered", "held", "failed")]
-    project = os.path.basename(os.path.dirname(a.studio))
+    project_dir, team = team_root(a.studio)
+    project = os.path.basename(project_dir)
+    others = other_teams(a.studio)
+    if team != "claude" or others:
+        project += " (" + team + " team)"
     kind = a.kind
     arch = next((n for n, p in peers.items() if p.get("role", "").startswith("architect")), None)
     main = next((n for n, p in peers.items() if p.get("role", "").startswith("main")), None)
@@ -460,6 +492,8 @@ def render(a, frame, cols, rows_avail):
     out.append("  " + c(BOLD, title) + c(GREY, "  ·  ") + c(PINK, builds)
                + c(GREY, "  ·  ") + c(PURPLE, audits) + c(GREY, "  ·  " + project)
                + c(GREY, "  ·  agents ") + c(BOLD, "%d/%d" % (sum(1 for n in peers if live.get(n, "offline") != "offline"), len(peers))) + c(GREY, " · active ") + c(BOLD, str(active)))
+    if others:
+        out.append("  " + c(GREY, "also here: ") + c(GREY, ", ".join("%s team: %d seats, %d queued" % (o["team"], o["seats"], o["queued"]) for o in others)))
     out.append("")
     if cols >= 150:
         out += columns([["  " + r for r in chain], feed_rows], 3)

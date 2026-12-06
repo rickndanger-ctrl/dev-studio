@@ -196,6 +196,7 @@ class Studio:
                 "t": time.time(), "updated": self.updated, "team": team, "version": asset_version(),
                 "router": {"backend": (team.get("router") or os.environ.get("ROUTER", "jev")), "decisions": len(routes),
                            "last": last, "last_model": last_model, "rate_per_min": len(recent)},
+                "teams": {"this": board.team_root(self.a.studio)[1], "others": board.other_teams(self.a.studio)},
                 "mail": mail, "mem_free_mb": mem, "agents": agents, "hops": hops, "feed": feed[-150:],
                 "deliveries": deliveries[-50:]}
 

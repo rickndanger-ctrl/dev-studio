@@ -17,6 +17,9 @@ count() { grep -c "^$1 " "$MOCK_STATE" 2>/dev/null || true; }
 case "$1 ${2:-}" in
   "workspace list")
     jq -n --rawfile s "$MOCK_STATE" '{result: {workspaces: [$s | split("\n")[] | select(startswith("workspace-json ")) | ltrimstr("workspace-json ") | fromjson]}}' ;;
+  "workspace close")
+    grep -v -e "^workspace-json {\"workspace_id\":\"$3\"" "$MOCK_STATE" > "$MOCK_STATE.tmp" || true
+    mv "$MOCK_STATE.tmp" "$MOCK_STATE"; echo '{"result":{}}' ;;
   "workspace create")
     n=$(( $(count ws) + 1 )); label=''
     while [ $# -gt 0 ]; do [ "$1" = --label ] && label=$2; shift; done
