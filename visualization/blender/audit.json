@@ -1,0 +1,13 @@
+{
+  "format": "glTF 2.0 binary",
+  "bytes": 4378808,
+  "triangles": 78112,
+  "runtimeMeshes": 9,
+  "runtimePrimitives": 9,
+  "materials": 9,
+  "editableSourceParts": 402,
+  "layoutNodes": 11,
+  "externalResources": false,
+  "renderInspected": true,
+  "liveTelemetryInPreview": false
+}

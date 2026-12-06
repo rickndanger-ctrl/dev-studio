@@ -1,0 +1,122 @@
+{
+  "version": 1,
+  "units": "meters",
+  "axes": "Y-up, right-handed",
+  "nodes": {
+    "alpha:architect": {
+      "position": [
+        -11.7,
+        0.64,
+        -3.5
+      ]
+    },
+    "alpha:main": {
+      "position": [
+        -12,
+        0.44,
+        0.15
+      ]
+    },
+    "alpha:worker-1": {
+      "position": [
+        -11.8,
+        0.44,
+        3.9
+      ]
+    },
+    "alpha:worker-2": {
+      "position": [
+        -6.2,
+        0.44,
+        3.9
+      ]
+    },
+    "alpha:router": {
+      "position": [
+        -6.4,
+        0.84,
+        -0.6
+      ]
+    },
+    "beta:architect": {
+      "position": [
+        6.3,
+        0.64,
+        -3.5
+      ]
+    },
+    "beta:main": {
+      "position": [
+        6,
+        0.44,
+        0.15
+      ]
+    },
+    "beta:worker-1": {
+      "position": [
+        6.2,
+        0.44,
+        3.9
+      ]
+    },
+    "beta:worker-2": {
+      "position": [
+        11.8,
+        0.44,
+        3.9
+      ]
+    },
+    "beta:router": {
+      "position": [
+        11.6,
+        0.84,
+        -0.6
+      ]
+    },
+    "controller": {
+      "position": [
+        0,
+        0.74,
+        9.1
+      ]
+    }
+  },
+  "machineCenters": {
+    "alpha": [
+      -9,
+      0,
+      0
+    ],
+    "beta": [
+      9,
+      0,
+      0
+    ]
+  },
+  "bounds": {
+    "min": [
+      -16.6,
+      -1.2,
+      -7.6
+    ],
+    "max": [
+      16.6,
+      4.3,
+      11.0
+    ]
+  },
+  "meshTriangles": 78112,
+  "meshObjects": 402,
+  "camera": {
+    "position": [
+      27,
+      27,
+      34
+    ],
+    "target": [
+      0,
+      0.2,
+      1.0
+    ]
+  }
+}

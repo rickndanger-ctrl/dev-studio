@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="theme-color" content="#f6f0e3" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="The Office" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/icons/office-180.png" />
+    <link rel="icon" type="image/svg+xml" href="/icons/office.svg" />
+    <title>The Office</title>
+  </head>
+  <body>
+    <div id="scene" aria-label="Interactive 3D studio"></div>
+    <div id="labels"></div>
+    <div id="loading">
+      <div class="loader-orbit"></div>
+      <strong>Opening your studio</strong><span>Putting the coffee on…</span>
+    </div>
+    <header>
+      <a class="brand" href="/" aria-label="Dev Studio home"
+        ><svg viewBox="0 0 40 40" fill="none" aria-hidden="true">
+          <path
+            d="M5 25h30M8 25v10m24-10v10M11 22h14V12H11v10Zm7 0v3m9-5h5v5m0-5v-5m-2 0h4M7 9l6-5 5 5"
+            stroke="currentColor"
+            stroke-width="1.7"
+          /></svg
+        ><span>Dev Studio<small>The Office</small></span></a
+      >
+      <div class="connection">
+        <span id="connection-dot" class="dot"></span
+        ><span id="connection-status">Connecting to the machines</span
+        ><span id="freshness" class="muted"></span>
+      </div>
+      <div class="header-actions">
+        <span class="read-only">Read only</span
+        ><button
+          id="roster-toggle"
+          class="icon-button"
+          aria-label="Toggle team panel"
+        >
+          ☷</button
+        ><button
+          id="journal-toggle"
+          class="icon-button"
+          aria-label="Toggle conversations"
+        >
+          ≋</button
+        ><button
+          id="fullscreen"
+          class="icon-button"
+          aria-label="Toggle fullscreen"
+        >
+          ⛶
+        </button>
+      </div>
+    </header>
+    <aside id="roster" aria-label="Studio teams">
+      <div class="panel-heading">
+        <h1>Office directory</h1>
+        <span id="agent-count" class="counter">— agents</span>
+      </div>
+      <div class="fleet-tabs" role="group" aria-label="Focus a machine">
+        <button data-focus="all" class="selected">Both machines</button
+        ><button data-focus="alpha">Machine A</button
+        ><button data-focus="beta">Machine B</button>
+      </div>
+      <div
+        class="provider-filters"
+        role="group"
+        aria-label="Filter agent provider"
+      >
+        <button data-provider="all" class="selected" aria-pressed="true">
+          All agents
+        </button>
+        <button data-provider="claude" aria-pressed="false">Claude</button>
+        <button data-provider="codex" aria-pressed="false">Codex</button>
+      </div>
+      <p id="provider-empty" class="provider-empty" hidden></p>
+      <div id="teams"><p class="muted">Waiting for the live boards…</p></div>
+      <button id="controller" class="controller">
+        <span class="controller-icon">▱</span
+        ><span>Controller <small>controller</small></span
+        ><span class="muted">↗</span>
+      </button>
+      <p class="control-note">
+        Your sole studio controller.<br /><span id="controller-status"
+          >Activity unknown</span
+        >
+      </p>
+      <div class="resident-directory" aria-label="Local model residents">
+        <span>Local residents</span>
+        <button data-resident="alpha">
+          Ornith 9B · Machine A <small>Cozy corner ↗</small>
+        </button>
+        <button data-resident="beta">
+          Ornith 9B · Machine B <small>Cozy corner ↗</small>
+        </button>
+      </div>
+      <p class="office-legend">
+        <span class="lamp-dot" aria-hidden="true"></span>
+        <span
+          >Warm desk lamp = working.<br />Idle avatars take coffee breaks.</span
+        >
+      </p>
+    </aside>
+    <main class="scene-overlay">
+      <div id="replay-banner" hidden>
+        <span class="dot amber"></span
+        ><span id="replay-text">Replaying a recorded message</span
+        ><button id="end-replay" aria-label="End replay">×</button>
+      </div>
+      <div id="view-tools">
+        <button id="home-view" title="Overview (1)">
+          ⌂ <span>Overview</span></button
+        ><button id="lounge-view" title="Visit the break room">
+          ☕ <span>Break room</span></button
+        ><button id="top-view" title="Top view (2)">
+          ⊞ <span>Top view</span></button
+        ><button
+          id="fly-mode"
+          aria-pressed="false"
+          title="WASD move · Q/E descend/ascend · drag to turn"
+        >
+          ✥ <span>Fly through</span></button
+        ><span class="tool-separator"></span
+        ><label><input id="show-labels" type="checkbox" checked /> Labels</label
+        ><label><input id="show-hierarchy" type="checkbox" /> Hierarchy</label
+        ><button id="motion-toggle" aria-pressed="false" title="Reduce motion">
+          ◴ <span>Motion</span>
+        </button>
+        <select
+          id="motion-energy"
+          aria-label="Animation intensity"
+          title="Animation intensity"
+        >
+          <option value="calm">Calm</option>
+          <option value="lively" selected>Lively</option>
+          <option value="charged">Charged</option>
+        </select>
+      </div>
+      <p id="navigation-help">
+        Drag to orbit <span>·</span> Scroll to zoom <span>·</span> Right-drag to
+        pan <span>·</span> Click an agent to inspect
+      </p>
+    </main>
+    <aside id="inspector" aria-label="Agent and message inspector">
+      <div class="panel-heading">
+        <h2 id="inspector-title">Desk notes</h2>
+        <button
+          id="close-inspector"
+          class="icon-button"
+          hidden
+          aria-label="Close desk notes"
+        >
+          ×
+        </button>
+      </div>
+      <div id="selection">
+        <div class="intro-symbol" aria-hidden="true">☕</div>
+        <h3>Pull up a chair.</h3>
+        <p>
+          Both providers share this room. Select a real session to see its
+          status and model; select a recorded message to trace its route.
+        </p>
+        <div class="path-explainer">
+          <span>Agent</span><i></i><strong>JEV</strong><i></i><span>Agent</span>
+        </div>
+        <p class="fine">
+          Each connected team has its own JEV core and message paths. Other
+          discovered teams show status until their own routing feed is
+          connected.
+        </p>
+        <p class="fine">
+          Paper planes carry new messages. Notes addressed to a coworker fly
+          between their desks; other notes go through JEV’s chair. JEV handles
+          delivery behind the scenes. Old messages stay here until you replay
+          them.
+        </p>
+        <p class="fine">
+          Idle avatars stretch their legs, grab coffee and hang out. Work sends
+          them back to their own desks. Lamps and status labels follow live
+          activity; the coffee breaks are just for fun.
+        </p>
+      </div>
+      <div class="journal-heading">
+        <h2>Who’s saying what</h2>
+        <span id="journal-count" class="muted">—</span>
+      </div>
+      <div class="journal-filters">
+        <button data-filter="all" class="selected">All</button
+        ><button data-filter="alpha">Machine A</button
+        ><button data-filter="beta">Machine B</button>
+      </div>
+      <div id="journal">
+        <p class="muted empty">Waiting for recorded messages…</p>
+      </div>
+    </aside>
+    <footer>
+      <span id="scene-status">Blender scene · loading</span
+      ><span id="live-summary">Connecting</span
+      ><span>Live desk lights · Private studio / Herdr</span>
+    </footer>
+    <div id="toast" role="status" hidden></div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

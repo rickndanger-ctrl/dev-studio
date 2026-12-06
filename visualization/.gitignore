@@ -1,0 +1,6 @@
+node_modules/
+dist/
+blender/*.blend1
+blender/*.png
+evidence/
+__pycache__/

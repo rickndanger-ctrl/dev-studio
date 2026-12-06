@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <title>The Office</title>
+  <rect width="512" height="512" fill="#f6f0e3" />
+  <rect x="24" y="24" width="464" height="464" rx="104" fill="#627665" />
+  <path
+    d="M5 25h30M8 25v10m24-10v10M11 22h14V12H11v10Zm7 0v3m9-5h5v5m0-5v-5m-2 0h4M7 9l6-5 5 5"
+    transform="translate(56 61) scale(10)"
+    fill="none"
+    stroke="#f6f0e3"
+    stroke-width="1.7"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+</svg>
