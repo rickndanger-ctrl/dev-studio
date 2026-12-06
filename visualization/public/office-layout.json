@@ -1,0 +1,135 @@
+{
+  "version": 2,
+  "units": "meters",
+  "axes": "Y-up, right-handed",
+  "nodes": {
+    "alpha:architect": {
+      "position": [
+        -11.7,
+        0.04,
+        -3.5
+      ]
+    },
+    "alpha:main": {
+      "position": [
+        -12,
+        0.04,
+        0.15
+      ]
+    },
+    "alpha:worker-1": {
+      "position": [
+        -11.8,
+        0.04,
+        3.9
+      ]
+    },
+    "alpha:worker-2": {
+      "position": [
+        -6.2,
+        0.04,
+        3.9
+      ]
+    },
+    "alpha:router": {
+      "position": [
+        -6.4,
+        0.04,
+        -0.6
+      ]
+    },
+    "beta:architect": {
+      "position": [
+        6.3,
+        0.04,
+        -3.5
+      ]
+    },
+    "beta:main": {
+      "position": [
+        6,
+        0.04,
+        0.15
+      ]
+    },
+    "beta:worker-1": {
+      "position": [
+        6.2,
+        0.04,
+        3.9
+      ]
+    },
+    "beta:worker-2": {
+      "position": [
+        11.8,
+        0.04,
+        3.9
+      ]
+    },
+    "beta:router": {
+      "position": [
+        11.6,
+        0.04,
+        -0.6
+      ]
+    },
+    "controller": {
+      "position": [
+        0,
+        0.04,
+        9.1
+      ]
+    }
+  },
+  "machineCenters": {
+    "alpha": [
+      -9,
+      0,
+      0
+    ],
+    "beta": [
+      9,
+      0,
+      0
+    ]
+  },
+  "bounds": {
+    "min": [
+      -16.65,
+      -0.44,
+      -17.51
+    ],
+    "max": [
+      16.65,
+      4.2,
+      12.5
+    ]
+  },
+  "meshTriangles": 70156,
+  "meshObjects": 838,
+  "camera": {
+    "position": [
+      30,
+      30,
+      37
+    ],
+    "target": [
+      0,
+      0.6,
+      -2.5
+    ]
+  },
+  "theme": "merge-and-mellow-office",
+  "controllerLamp": {
+    "position": [
+      0.95,
+      1.06,
+      9.8
+    ]
+  },
+  "reservedStationFootprint": {
+    "halfWidth": 1.45,
+    "halfDepth": 1.4,
+    "maxHeight": 2.3
+  }
+}
