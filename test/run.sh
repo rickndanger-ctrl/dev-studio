@@ -187,6 +187,37 @@ echo "Mixed flags are checked"
 check "--workers-mixed with --worker-kind is refused" sh -c "! STUDIO_FAKE_MEM_MB=8000 '$ROOT/bin/studio' up OMAC --no-attach --workers-mixed --worker-kind codex >/dev/null 2>&1"
 check "unknown role kind is refused"          sh -c "! STUDIO_FAKE_MEM_MB=8000 '$ROOT/bin/studio' up OMAC --no-attach --main-kind gpt >/dev/null 2>&1"
 
+echo "OpenCode seats"
+# A stand-in opencode for each version's help: 1.x has --prompt and -m, 2.x has --standalone and neither.
+mkdir -p "$T/oc1" "$T/oc2"
+printf '#!/bin/sh\necho "  -m, --model   model to use"; echo "      --prompt   prompt to use"\n' > "$T/oc1/opencode"
+printf '#!/bin/sh\necho "      --standalone   private server"\n' > "$T/oc2/opencode"
+chmod +x "$T/oc1/opencode" "$T/oc2/opencode"
+: > "$MOCK_STATE"; : > "$MOCK_LOG"
+printf 'SOUNDS=0\n' > "$STUDIO_CONF"
+PATH="$T/oc1:$PATH" STUDIO_FAKE_MEM_MB=8000 "$ROOT/bin/studio" up OMAC --no-attach --worker-kind opencode --opencode-model example/model-x
+check "opencode seat starts in its worktree" has "cd $PROJECT/.claude/worktrees/worker-1 && OPENCODE_CONFIG_CONTENT="
+check "model goes in OPENCODE_CONFIG_CONTENT" has 'example/model-x'
+check "1.x gets the brief with --prompt"      has "opencode --prompt"
+check "1.x gets no --standalone"              sh -c "! grep -qF -- '--standalone' '$MOCK_LOG'"
+check "claude architect is unchanged"         has "claude --name omac-architect --model opus"
+check "kinds round trip through team.json"    jq -e '.kinds["worker-1"] == "opencode" and .kinds["worker-2"] == "opencode" and .kinds.main == "claude"' "$PROJECT/.studio/team.json"
+check "peers.json says opencode"              jq -e '.["omac-worker-1"].kind == "opencode"' "$PROJECT/.studio/peers.json"
+check "workspace labelled mixed"              has "--label omac-mixed"
+check "seat is listed for the board"          grep -qx 'omac-worker-1' "$PROJECT/.studio/untracked-seats"
+check "opencode seat gets the pane seal"      has "--env STUDIO_SEAL="
+check "no key or token in the seat command"   sh -c "! grep -F 'opencode' '$MOCK_LOG' | grep -qiE 'api[_-]?key|STUDIO_SEAL'"
+: > "$MOCK_STATE"; : > "$MOCK_LOG"
+OPENCODE_BOOT_SECONDS=0 PATH="$T/oc2:$PATH" STUDIO_FAKE_MEM_MB=8000 "$ROOT/bin/studio" up OMAC --no-attach --worker-kind opencode
+check "2.x gets --standalone"                 has "opencode --standalone"
+check "2.x without --prompt types the brief"  grep -qE "send-text .*(You are omac-worker-1|follow it as your role)" "$MOCK_LOG"
+check "no model set means no config env"     sh -c "! grep -F 'opencode --standalone' '$MOCK_LOG' | grep -qF OPENCODE_CONFIG_CONTENT"
+check "--opencode-model from studio.conf"     sh -c "printf 'SOUNDS=0\nOPENCODE_MODEL=conf/model-y\n' > '$STUDIO_CONF'; : > '$MOCK_STATE'; : > '$MOCK_LOG'; OPENCODE_BOOT_SECONDS=0 PATH='$T/oc2:$PATH' STUDIO_FAKE_MEM_MB=8000 '$ROOT/bin/studio' up OMAC --no-attach --worker-kind opencode >/dev/null 2>&1; grep -qF conf/model-y '$MOCK_LOG'"
+check "doctor says how to install opencode"   sh -c "PATH=$T/outward:/usr/bin:/bin:$T/oc1 STUDIO_FAKE_MEM_MB=8000 '$ROOT/bin/studio' doctor 2>&1 | grep -qi opencode"
+printf 'SOUNDS=0\n' > "$STUDIO_CONF"
+check "unknown kind message lists opencode"   sh -c "STUDIO_FAKE_MEM_MB=8000 '$ROOT/bin/studio' up OMAC --no-attach --main-kind gpt 2>&1 | grep -q opencode"
+
+
 echo "Web view shows each agent's kind"
 python3 "$ROOT/ui/web.py" --studio "$PROJECT/.studio" --herdr "$HERDR" --port 8796 --name test-mixed \
   --kinds "architect=claude,main=claude,worker-1=codex,worker-2=claude" > "$T/web-mixed.log" 2>&1 &

@@ -114,6 +114,15 @@ def agents(herdr):
         return {}
 
 
+def untracked_seats(studio):
+    """Seats Herdr cannot detect as agents (OpenCode): `studio up` lists them in <studio>/untracked-seats."""
+    try:
+        with open(os.path.join(studio, "untracked-seats")) as f:
+            return {clean(ln.strip()) for ln in f if ln.strip()}
+    except OSError:
+        return set()
+
+
 TAIL_CACHE = {}   # name -> (frame, text)
 NOISE = ("❯", "⏵⏵", "shift+tab", "esc to interrupt", "? for shortcuts", "Try \"", "auto mode", "PR #", "▝", "▘", "Claude Code v", "/memory to free")
 
@@ -208,7 +217,7 @@ def mem_free_mb():
 SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 STATUS_STYLE = {
     "working": (GOLD, "on it"), "blocked": (RED, "NEEDS YOU"), "done": (GREEN, "finished"),
-    "idle": (GREEN, "ready"), "unknown": (GREY, "starting"), "offline": (GREY, "offline"),
+    "idle": (GREEN, "ready"), "unknown": (GREY, "starting"), "untracked": (GREY, "running, not tracked"), "offline": (GREY, "offline"),
 }
 
 
@@ -253,6 +262,8 @@ def render(a, frame, cols, rows_avail):
     except (OSError, ValueError):
         pass
     live = agents(a.herdr)
+    for n in untracked_seats(a.studio):
+        live.setdefault(n, "untracked")
     note_state_changes(live)
     now_of = lambda n: agent_now(a.herdr, n, frame) if live.get(n) not in (None, "offline") else ""
     log = tail_log(os.path.join(a.studio, "router.log"))

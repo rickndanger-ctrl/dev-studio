@@ -132,6 +132,9 @@ class Studio:
         if not table and any(v != "offline" for v in self.live.values()):
             table = getattr(self, "table", {})   # one empty read (Herdr busy) is not "everyone went offline"
         live = {n: table.get(n, {}).get("status", "offline") for n in peers}
+        for n in board.untracked_seats(self.a.studio):   # an OpenCode seat Herdr cannot detect
+            if n in live and live[n] == "offline":
+                live[n] = "untracked"
         events = []
         for n, st in live.items():
             was = self.live.get(n)
