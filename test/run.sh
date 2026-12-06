@@ -18,6 +18,17 @@ mkdir -p "$T/bin"; for a in claude codex; do printf '#!/bin/sh\n' > "$T/bin/$a";
 export PATH=$T/bin:$PATH
 export STUDIO_DATA=$HOME/.dev-studio STUDIO_CONF=$HOME/.dev-studio/studio.conf
 export STUDIO_SUPERVISOR=nohup   # never touch the real launchd from a test
+# Outward commands: anything that could reach this machine's launchd, processes, windows or sound is
+# stubbed first on PATH. The stubs only log to $T/outward.log and exit 0. launchd is per user, so a
+# throwaway HOME does not isolate it: `studio stop` and the web view run `launchctl bootout` for real otherwise.
+OUTWARD="launchctl osascript open afplay say pkill killall caffeinate brew defaults tmux gh systemctl sudo"
+mkdir -p "$T/outward"
+for cmd in $OUTWARD; do
+  printf '#!/bin/sh\necho "%s $*" >> "%s"\nexit 0\n' "$cmd" "$T/outward.log" > "$T/outward/$cmd"
+  chmod +x "$T/outward/$cmd"
+done
+: > "$T/outward.log"
+export PATH=$T/outward:$PATH
 mkdir -p "$HOME/Developer/OMAC" "$STUDIO_DATA"
 git -C "$HOME/Developer/OMAC" init -q
 # Worktrees branch from a commit, so the project needs one before any team is opened.
@@ -28,6 +39,7 @@ mkdir -p "$T/stub"
 for exe in claude codex; do printf '#!/bin/sh\nexit 0\n' > "$T/stub/$exe"; chmod +x "$T/stub/$exe"; done
 export PATH="$T/stub:$PATH"
 printf '{"projects":{"/elsewhere":{"lastCost":1}}}' > "$HOME/.claude.json"
+export PATH=$T/outward:$PATH   # the stand-in agents above were added in front: the outward stubs go back first
 pass=0; fail=0
 check() { # description, then a command that must succeed
   local d=$1; shift
@@ -783,5 +795,12 @@ else
   echo "  SKIP shellcheck is not installed"
 fi
 
+echo "Nothing reaches the real launchd, processes or windows"
+for cmd in $OUTWARD; do
+  check "$cmd on PATH is the test stub"       sh -c "[ \"\$(command -v $cmd)\" = '$T/outward/$cmd' ]"
+done
+# shellcheck disable=SC2016
+check "no absolute path to an outward command in the code" sh -c "! grep -rEn '(/bin|/usr/bin|/usr/sbin|/sbin|/opt/homebrew/bin)/(launchctl|osascript|open|pkill|killall|brew|afplay)' '$ROOT/bin' '$ROOT/lib' '$ROOT/ui' '$ROOT/router' '$ROOT/install.sh'"
+check "studio stop reached the launchctl stub, not launchd" grep -q '^launchctl bootout' "$T/outward.log"
 echo; echo "$pass passed, $fail failed"
 [ "$fail" = 0 ]
