@@ -32,6 +32,28 @@ from local_models import LocalModelTelemetry
 #                       e.g. http://100.64.0.1:8790
 ROOM_URL = os.environ.get("STUDIO_3D_ROOM_URL", "").strip().rstrip("/")
 PEER_URL = os.environ.get("STUDIO_3D_PEER_URL", "").strip().rstrip("/")
+# Optional fallback names, used only until a board reports its own name (its --name).
+LOCAL_LABEL = os.environ.get("STUDIO_3D_LOCAL_LABEL", "")
+PEER_LABEL = os.environ.get("STUDIO_3D_PEER_LABEL", "")
+LABEL_MAX = 40
+
+
+def clean_label(value):
+    """A name from another machine is untrusted text: plain printable characters, capped."""
+    if not isinstance(value, str):
+        return ""
+    return "".join(c for c in value if c.isprintable()).strip()[:LABEL_MAX].strip()
+
+
+def fallback_label(configured, url, default):
+    """Configured name, else the board's host from its URL (not loopback), else the default."""
+    label = clean_label(configured)
+    if label:
+        return label
+    host = urllib.parse.urlsplit(url or "").hostname or ""
+    if host and host not in ("127.0.0.1", "localhost", "::1", "0.0.0.0"):
+        return clean_label(host) or default
+    return default
 
 
 def room_host():
@@ -43,9 +65,9 @@ def room_host():
 def build_upstreams():
     host = room_host()
     local_url = "http://%s:8790" % host if host else "http://127.0.0.1:8790"
-    specs = [{"id": "alpha", "label": "Machine A", "upstream": "http://127.0.0.1:8790", "url": local_url}]
+    specs = [{"id": "alpha", "label": fallback_label(LOCAL_LABEL, local_url, "This Mac"), "upstream": "http://127.0.0.1:8790", "url": local_url}]
     if PEER_URL:
-        specs.append({"id": "beta", "label": "Machine B", "upstream": PEER_URL, "url": PEER_URL})
+        specs.append({"id": "beta", "label": fallback_label(PEER_LABEL, PEER_URL, "Other Mac"), "upstream": PEER_URL, "url": PEER_URL})
     return tuple(specs)
 
 
@@ -143,7 +165,7 @@ class Telemetry:
         self.thread = None
         self.pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="board-read")
         self.machines = {
-            spec["id"]: {"id": spec["id"], "label": spec["label"], "url": spec["url"],
+            spec["id"]: {"id": spec["id"], "label": spec["label"], "fallbackLabel": spec["label"], "url": spec["url"],
                          "online": False, "stale": True, "error": "Waiting for board",
                          "lastSeen": None, "state": None}
             for spec in UPSTREAMS
@@ -203,6 +225,7 @@ class Telemetry:
                                         stale=not -5 <= age <= STALE_SECONDS,
                                         error=None if -5 <= age <= STALE_SECONDS else "Team telemetry is stale")
                 if state is not None:
+                    machine["label"] = clean_label(state.get("name")) or machine["fallbackLabel"]
                     age = now - state["updated"]
                     stale = age > STALE_SECONDS or age < -5
                     machine.update(state=state, lastSeen=now, online=not stale, stale=stale,

@@ -151,6 +151,95 @@ class TelemetryTests(unittest.TestCase):
         self.assertEqual(len(self.provider.calls), count)
 
 
+class MachineLabelTests(unittest.TestCase):
+    """Each machine is labelled with the name its own board reports (--name)."""
+
+    def setUp(self):
+        self.provider = FakeBoards()
+        self.telemetry = server.Telemetry(self.provider, lambda: 1000)
+
+    def tearDown(self):
+        self.telemetry.close()
+
+    def labels(self):
+        self.telemetry.refresh()
+        return {m["id"]: m["label"] for m in self.telemetry.snapshot()["machines"]}
+
+    def test_label_comes_from_each_boards_name(self):
+        for spec, name in zip(server.UPSTREAMS, ("Desk Mac", "Shelf Mac")):
+            self.provider.responses[spec["upstream"] + "/api/state"]["name"] = name
+        self.assertEqual(self.labels(), {"alpha": "Desk Mac", "beta": "Shelf Mac"})
+
+    def test_missing_name_uses_defaults(self):
+        self.assertEqual(self.labels()["alpha"], "This Mac")
+        # the peer is reached by a made-up address; its host is the next fallback
+        self.assertEqual(self.labels()["beta"], "100.64.0.1")
+
+    def test_configured_fallback_and_default_when_unreachable(self):
+        with patch.object(server, "LOCAL_LABEL", "Local one"), patch.object(server, "PEER_LABEL", ""), \
+                patch.object(server, "PEER_URL", ""):
+            specs = server.build_upstreams()
+        self.assertEqual([s["label"] for s in specs], ["Local one"])
+        self.assertEqual(server.fallback_label("", "", "Other Mac"), "Other Mac")
+        self.assertEqual(server.fallback_label("", "http://localhost:8790", "Other Mac"), "Other Mac")
+
+    def test_name_survives_a_failed_read_and_unreachable_board_keeps_fallback(self):
+        url = server.UPSTREAMS[0]["upstream"] + "/api/state"
+        self.provider.responses[url]["name"] = "Desk Mac"
+        self.labels()
+        self.provider.responses[url] = OSError("down")
+        self.assertEqual(self.labels()["alpha"], "Desk Mac")
+        fresh = server.Telemetry(FakeBoards(), lambda: 1000)
+        fresh.fetcher.responses = {}
+        try:
+            fresh.fetcher = lambda u: (_ for _ in ()).throw(OSError("down"))
+            fresh.refresh()
+            self.assertEqual(fresh.snapshot()["machines"][0]["label"], "This Mac")
+        finally:
+            fresh.close()
+
+    def test_hostile_names_are_cleaned_and_capped(self):
+        url = server.UPSTREAMS[0]["upstream"] + "/api/state"
+        self.provider.responses[url]["name"] = "<b>x</b>\n" + "y" * 100
+        label = self.labels()["alpha"]
+        self.assertLessEqual(len(label), server.LABEL_MAX)
+        self.assertNotIn("\n", label)
+        self.provider.responses[url]["name"] = 12345
+        self.assertEqual(self.labels()["alpha"], "This Mac")
+
+    def test_real_upstream_on_a_throwaway_port(self):
+        from http.server import HTTPServer
+
+        body = json.dumps(dict(state(time.time()), name="Port Mac")).encode()
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+
+        httpd = HTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        try:
+            spec = {"id": "alpha", "label": "This Mac", "upstream": "http://127.0.0.1:%d" % httpd.server_port,
+                    "url": "x"}
+            with patch.object(server, "UPSTREAMS", (spec,)):
+                tele = server.Telemetry()
+                try:
+                    tele.refresh()
+                    self.assertEqual(tele.snapshot()["machines"][0]["label"], "Port Mac")
+                finally:
+                    tele.close()
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+
 class FakeInventory:
     """Fresh identity inventory only; fixture provider has no process or network access."""
     def __init__(self, clock):

@@ -6,6 +6,8 @@ Claude and Codex share one room. An optional controller machine can be shown as 
 labeled with `STUDIO_3D_CONTROLLER_LABEL`; its live session is observed through that
 machine's existing authenticated status node (see Settings).
 
+Each room is labelled with the name its own board was started with (`ui/web.py --name`, `--peer-name`), read from `/api/state`. The internal ids stay `alpha` and `beta`.
+
 ## Settings
 
 All settings are environment variables and all are empty by default: the viewer then shows
@@ -17,6 +19,8 @@ The example addresses below are made up.
 | `STUDIO_3D_ROOM_URL` | How other devices reach this viewer (also adds that host to the allowed Host and Origin names, and to `--bind`) | `http://100.64.0.2:8791` |
 | `STUDIO_3D_PEER_URL` | Board server of another machine to show beside this one | `http://100.64.0.1:8790` |
 | `STUDIO_3D_PEER_SSH` | `ssh` alias used to read that machine's session list and local-model summary | `studio-peer` |
+| `STUDIO_3D_LOCAL_LABEL` | Name shown for this machine until its board reports one (default: the board's own `--name`, else `This Mac`) | `Desk Mac` |
+| `STUDIO_3D_PEER_LABEL` | The same for the other machine (default: its board's `--name`, else its host, else `Other Mac`) | `Shelf Mac` |
 | `STUDIO_3D_CONTROLLER_URL` | Status node of a controller machine; empty switches the controller desk off | `http://100.64.0.1:5182` |
 | `STUDIO_3D_CONTROLLER_NAME` | The node's name in `hub.json` and in its replies (default `controller`); its token file is `<name in lower case>.token` | `controller` |
 | `STUDIO_3D_CONTROLLER_LABEL` | The label on the controller desk (default `Controller`) | `Controller` |

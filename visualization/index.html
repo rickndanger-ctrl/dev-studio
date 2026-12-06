@@ -64,8 +64,8 @@
       </div>
       <div class="fleet-tabs" role="group" aria-label="Focus a machine">
         <button data-focus="all" class="selected">Both machines</button
-        ><button data-focus="alpha">Machine A</button
-        ><button data-focus="beta">Machine B</button>
+        ><button data-focus="alpha" data-machine-label="alpha">This Mac</button
+        ><button data-focus="beta" data-machine-label="beta">Other Mac</button>
       </div>
       <div
         class="provider-filters"
@@ -93,10 +93,10 @@
       <div class="resident-directory" aria-label="Local model residents">
         <span>Local residents</span>
         <button data-resident="alpha">
-          Ornith 9B · Machine A <small>Cozy corner ↗</small>
+          Ornith 9B · <span data-machine-label="alpha">This Mac</span> <small>Cozy corner ↗</small>
         </button>
         <button data-resident="beta">
-          Ornith 9B · Machine B <small>Cozy corner ↗</small>
+          Ornith 9B · <span data-machine-label="beta">Other Mac</span> <small>Cozy corner ↗</small>
         </button>
       </div>
       <p class="office-legend">
@@ -191,8 +191,8 @@
       </div>
       <div class="journal-filters">
         <button data-filter="all" class="selected">All</button
-        ><button data-filter="alpha">Machine A</button
-        ><button data-filter="beta">Machine B</button>
+        ><button data-filter="alpha" data-machine-label="alpha">This Mac</button
+        ><button data-filter="beta" data-machine-label="beta">Other Mac</button>
       </div>
       <div id="journal">
         <p class="muted empty">Waiting for recorded messages…</p>
