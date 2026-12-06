@@ -1,5 +1,42 @@
 # Lessons
 
+## Routing: preserve the reviewer's named delivery contract
+
+Problem → The Linux suite found that a verified reviewer verdict no longer used
+the architect's name as its delivery target.
+Root cause → General pane-based routing also changed the established reviewer
+relay path, while the end-to-end test still required named delivery.
+Fix → Keep the live destination identity check, then deliver verified configured
+reviewer relays by name. Test that missing destinations stay queued and unsigned
+reviewer or ordinary worker messages retain their existing pane-based behavior.
+
+## Recovery: optional readings must not stop message delivery
+
+Problem → A slow memory probe crashed the board, leaving an unattended Studio
+without a useful status display.
+Root cause → A subprocess timeout escaped the display code; a failed reading
+was also indistinguishable from zero available memory.
+Fix → Bound both memory commands, validate their replies, display unknown on
+failure, and supervise board and router processes. Test failure followed by a
+successful refresh and a child process restart.
+
+## Recovery: a pane is stronger evidence than a missing name
+
+Problem → Lost Herdr names blocked dispatch and made a restored team look dead.
+Root cause → Team liveness depended on names that Herdr may forget, while a
+resume command can fail after Studio has finished opening the workspace.
+Fix → Reconcile names against scoped pane identities, preserve uncertain live
+work, and check failed native resumes after attachment before starting the
+saved role afresh. Never guess between matching panes.
+
+## Recovery: fixtures must use the installed tool's actual error
+
+Problem → A passing recovery fixture initially used the wrong missing-session
+message and would not have matched the installed Codex error.
+Root cause → The test copied recalled wording before checking the installed CLI.
+Fix → Verify the actual error text and API shape, then test that message with the
+saved provider and session reference, including a terminal without command echo.
+
 Mistakes Claude made while working with the owner of this studio, and the rule that
 prevents each one. **Claude reads this file at the start of every session, before doing
 anything else.**
@@ -123,3 +160,24 @@ every command the code can reach that acts outside the sandbox (launchctl, osasc
 sounds, brew) and put a logging stub for each first on PATH. Absolute paths skip PATH stubs, so
 grep for those too. The suite now fails if a stub is not first on PATH or if `studio stop` does not
 reach the stub.
+
+## 2026-10-28 — "Delivered" to a Codex worker that could not read it
+**What happened:** The router logged the architect's review request to the Codex worker as
+`delivered`, and the team waited on it for a long time. The worker's pane showed why: a Codex
+account pop-up ("Set up Advanced Account Security… esc to dismiss") had the focus, so the typed
+request never reached the prompt. Before that restart, the same worker had exited over its sandbox
+flag. Both times the team was waiting on a worker that could not answer.
+
+**Rule:** `delivered` means typed, not read. When a teammate is silent past its usual time, read its
+pane (`herdr pane read <pane>`) before waiting longer. A pop-up that says "esc to dismiss" may be
+dismissed; an account or security setup is the owner's decision: never complete it for him.
+
+## 2026-10-29 — A fire-and-forget child wrote test data into the real state folder
+**What happened:** The placement hook started `bin/place` in the background so dispatch and localq never
+wait. Tests passed, but the real `state/placement/decisions.jsonl` filled with 62 fixture rows: the detached
+child outlived the test, the test deleted its temp config, and the child fell back to the default config and
+the real state folder. A second copy of the same leak came from a test-started viewer's report loop.
+
+**Rule:** a detached child gets everything it needs as a snapshot at launch (config, absolute state dir),
+never a path to a temp file the parent may delete. `test/ci.sh` fails if anything under the real state
+folder is created or changed during a run.
