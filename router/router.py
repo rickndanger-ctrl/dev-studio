@@ -25,8 +25,13 @@ import urllib.error
 import urllib.request
 import uuid
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
+import team_heal
+from agent_recovery import recover_failed_codex, recover_services
+
 JEV_URL = os.environ.get("TYPESAFE_URL", "https://api.typesafe.ai/v1/systemone")
 JEV_MODEL = os.environ.get("JEV_MODEL", "jev-latest")
+CLEF_MODEL = os.environ.get("CLEF_MODEL", "jev-latest")
 CLEF_URL = os.environ.get("CLEF_URL", "")
 ROUTER = os.environ.get("ROUTER", "jev")
 MAX_NOTE = 400  # characters a trimmed message keeps
@@ -52,17 +57,24 @@ class Studio:
         self.outbox = os.path.join(path, "mail", "outbox")
         self.delivered = os.path.join(path, "mail", "delivered")
         self.held = os.path.join(path, "mail", "held")
+        self.retry = os.path.join(path, "mail", "retry")   # the router's own notes on held messages
         self.log = os.path.join(path, "router.log")
         self.peers_file = os.path.join(path, "peers.json")
-        for d in (self.outbox, self.delivered, self.held):
+        for d in (self.outbox, self.delivered, self.held, self.retry):
             os.makedirs(d, exist_ok=True)
 
     def peers(self):
         try:
             with open(self.peers_file) as f:
-                return json.load(f)
+                peers = json.load(f)
         except (OSError, ValueError):
-            return {}
+            return None
+        if (not isinstance(peers, dict) or not peers or
+                any(not isinstance(name, str) or not name or not isinstance(peer, dict)
+                    or not isinstance(peer.get("role", ""), str)
+                    for name, peer in peers.items())):
+            return None
+        return peers
 
     def write_log(self, row):
         row.setdefault("t", now())
@@ -161,6 +173,19 @@ def sender_token(studio_dir, sender):
 
 # --- judging -----------------------------------------------------------------
 
+def effective_router(studio_dir):
+    """Read the watchdog override for every decision, without restarting the router."""
+    try:
+        with open(os.path.join(studio_dir, "router-override")) as f:
+            override = f.readline().strip()
+            order = ("jev", "clef", "rules")
+            if override in order and ROUTER in order and order.index(override) >= order.index(ROUTER):
+                return override
+    except OSError:
+        pass
+    return ROUTER
+
+
 def questions_for(msg, peers):
     """Three narrow judgments over the same state, asked together."""
     criteria = {name: p.get("role", name) for name, p in peers.items() if name != msg["from"]}
@@ -189,10 +214,10 @@ def questions_for(msg, peers):
     }
 
 
-def ask_model(url, key, msg, peers):
+def ask_model(url, key, msg, peers, model=None):
     state = {"from": msg["from"], "addressed_to": msg["to"], "text": msg["text"][:4000],
              "peers": [{"name": n, "role": p.get("role", ""), "status": p.get("status", "")} for n, p in peers.items()]}
-    body = json.dumps({"model": JEV_MODEL, "state": state, "questions": questions_for(msg, peers)}).encode()
+    body = json.dumps({"model": model or JEV_MODEL, "state": state, "questions": questions_for(msg, peers)}).encode()
     req = urllib.request.Request(url, data=body, headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
     t0 = now()
     with urllib.request.urlopen(req, timeout=15) as r:
@@ -224,7 +249,10 @@ def judge(msg, peers, router=None):
             router = "rules"
         else:
             try:
-                answers, ev["ms"] = ask_model(url, key, msg, peers_live)
+                if router == "clef":
+                    answers, ev["ms"] = ask_model(url, key, msg, peers_live, model=CLEF_MODEL)
+                else:
+                    answers, ev["ms"] = ask_model(url, key, msg, peers_live)
             except (urllib.error.URLError, OSError, ValueError, KeyError) as e:
                 ev["note"] = "%s unreachable (%s); used rules" % (router, str(e)[:80])
                 router = "rules"
@@ -440,25 +468,51 @@ def reap_reviews():
         del REVIEWS[commit]
 
 
-def process(s, herdr, path, peers, tokens):
+def retry_path(s, msg):
+    return os.path.join(s.retry, msg["id"] + ".json")
+
+
+def read_retry(s, msg):
+    """What the router decided and who already has a held message, or None on its first pass.
+    It lives outside the outbox, which the agents write, so a sender cannot pick its own
+    recipients or skip the review by writing them into its message."""
+    try:
+        with open(retry_path(s, msg)) as f:
+            state = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(state, dict) or state.get("key") != retry_key(msg):
+        return None     # another message with the same id: start it fresh
+    return state
+
+
+def retry_key(msg):
+    return hashlib.sha256(json.dumps([msg["from"], msg["to"], msg["text"]]).encode()).hexdigest()
+
+
+def process(s, herdr, path, peers, tokens, live_table=None):
     with open(path) as f:
         msg = json.load(f)
     if not valid_message(msg):
         raise ValueError("not a studio message")
     verified, why = verify_sender(msg, tokens, s)
     commit, reviewer, manual = review_request(msg, peers) if verified else (None, None, False)
-    if manual:
+    state = read_retry(s, msg)
+    if state:
+        # A held message comes back: same recipients and note as its first pass, no new question to the router.
+        decision, ev = state["decision"], dict(state["ev"], retry=msg.get("tries", 0))
+    elif manual:
         # A manual request is for the router only: it starts the review and goes nowhere else.
         decision, ev = {"action": "drop", "to": [], "note": msg["text"]}, {"router": ROUTER, "request": "review"}
     else:
-        decision, ev = judge(msg, peers)
+        decision, ev = judge(msg, peers, router=effective_router(s.dir))
     row = {"kind": "route", "id": msg["id"], "from": msg["from"], "addressed": msg["to"], "decision": decision["action"],
            "to": decision["to"], "text": msg["text"][:120], "verified": verified}
     if not verified:
         row["unverified"] = why
     row.update(ev)
     s.write_log(row)
-    first_pass = not msg.get("tries", 0)     # a held message comes back here: the review starts once
+    first_pass = state is None     # a held message comes back here: the review starts once
     if commit and first_pass:
         if manual:
             brief = read_brief(s, commit)    # the job notes kept when this commit was reported done
@@ -472,18 +526,32 @@ def process(s, herdr, path, peers, tokens):
                      "brief": len(brief), "note": start_review(s, reviewer, commit, tokens, brief)})
     sender_role = peers.get(msg["from"], {}).get("role", "")
     outcome = "delivered"
+    done = list(state["done"]) if state else []
     for peer in decision["to"]:
-        if peer == msg["from"]:
-            continue
-        status, code = deliver(herdr, peer, msg["from"], decision["note"], verified)
+        if peer == msg["from"] or peer in done:
+            continue     # a peer that already has this message is not prompted with it again
+        if live_table is not None and peer not in live_table:
+            status, code = "held", "unverified identity"
+        else:
+            # Signed verdict relays retain the review workflow's named target,
+            # only after the destination passes the same live identity guard.
+            target = peer
+            if live_table is not None and not (verified and sender_role.startswith("reviewer")):
+                target = live_table[peer]["pane"]
+            status, code = deliver(herdr, target, msg["from"], decision["note"], verified)
         s.write_log({"kind": status, "id": msg["id"], "from": msg["from"], "to": peer, "code": code})
         if status != "delivered":
             outcome = status
-        elif verified and sender_role.startswith(("architect", "main")) and peers.get(peer, {}).get("role", "").startswith("worker"):
+            continue
+        done.append(peer)
+        if verified and sender_role.startswith(("architect", "main")) and peers.get(peer, {}).get("role", "").startswith("worker"):
             keep_brief(s, peer, msg["from"], decision["note"])
     if outcome == "held" and msg.get("tries", 0) < 20:
         msg["tries"] = msg.get("tries", 0) + 1
         msg["retry_at"] = now() + 15     # the peer is busy or blocked: try again later
+        with open(retry_path(s, msg), "w") as f:
+            json.dump({"key": retry_key(msg), "decision": decision, "ev": {k: v for k, v in ev.items() if k != "retry"},
+                       "done": done}, f)
         with open(path, "w") as f:
             json.dump(msg, f)
         return
@@ -494,6 +562,10 @@ def process(s, herdr, path, peers, tokens):
     if os.path.exists(dest):
         dest += "." + uuid.uuid4().hex[:6]   # never overwrite an archived message
     os.rename(path, dest)
+    try:
+        os.remove(retry_path(s, msg))
+    except OSError:
+        pass
 
 
 def cmd_daemon(a):
@@ -503,14 +575,32 @@ def cmd_daemon(a):
     s.write_log({"kind": "start", "router": ROUTER, "pid": os.getpid()})
     print("studio router · %s · watching %s" % (ROUTER, s.outbox), flush=True)
     last_health = now()
+    last_recovery = 0.0
     handled = 0
+    invalid_roster = False
     if not (tokens_from_env() or tokens_from_seals(s.dir)):
         s.write_log({"kind": "warn", "note": "no tokens (STUDIO_TOKENS or seals): every message will show as UNVERIFIED"})
     while True:
+        peers = s.peers()
+        if peers is None:
+            if not invalid_roster:
+                s.write_log({"kind": "warn", "note": "invalid or unavailable roster; retaining outbox"})
+                invalid_roster = True
+            if a.once:
+                return
+            time.sleep(float(a.interval))
+            continue
+        if invalid_roster:
+            s.write_log({"kind": "info", "note": "roster restored; processing outbox"})
+            invalid_roster = False
         # Claude roles' tokens come from the router's environment, codex roles' from their seal files.
         tokens = dict(tokens_from_env(), **tokens_from_seals(s.dir))
-        peers = s.peers()
-        table = agent_table(a.herdr)
+        observed = team_heal.recover(a.herdr, peers, studio_dir=s.dir)
+        if observed is not None and time.monotonic() - last_recovery >= 30:
+            recover_services(a.herdr, s.dir)
+            recover_failed_codex(a.herdr, s.dir)
+            last_recovery = time.monotonic()
+        table = observed or {}
         statuses = {n: t["status"] for n, t in table.items()}
         for n in peers:
             peers[n]["status"] = statuses.get(n, "offline")
@@ -523,7 +613,7 @@ def cmd_daemon(a):
                 with open(path) as f:
                     if json.load(f).get("retry_at", 0) > now():
                         continue
-                process(s, a.herdr, path, peers, tokens)
+                process(s, a.herdr, path, peers, tokens, table)
                 handled += 1
             except Exception as e:  # one bad file must never take the router down
                 s.write_log({"kind": "error", "file": name, "error": "%s: %s" % (type(e).__name__, str(e)[:200])})
@@ -542,7 +632,10 @@ def cmd_daemon(a):
 def cmd_ask(a):
     s = Studio(a.studio)
     msg = {"id": "dry", "t": now(), "from": a.sender, "to": a.to.lstrip("@"), "text": a.text or sys.stdin.read()}
-    decision, ev = judge(msg, s.peers())
+    peers = s.peers()
+    if peers is None:
+        raise SystemExit("studio router: roster is invalid or unavailable")
+    decision, ev = judge(msg, peers, router=effective_router(s.dir))
     print(json.dumps({"decision": decision, "evidence": ev}, indent=2))
 
 

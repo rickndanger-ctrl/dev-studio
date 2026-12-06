@@ -28,3 +28,12 @@ examples/camera-motion/camera_motion/test_privacy.py :: 10.0.0.2
 examples/camera-motion/camera_motion/test_privacy.py :: 172.20.1.1
 # examples/camera-motion/camera_motion/test_privacy.py: a public-looking address in the tailnet range, a fake peer
 examples/camera-motion/camera_motion/test_privacy.py :: 100.100.1.1
+
+# The video example tests its detector with the same deliberately fake inputs.
+# These exemptions apply only to that existing detector test, never production files.
+examples/video-studio/test_privacy.py :: /Users/alice/
+examples/video-studio/test_privacy.py :: /home/bob/
+examples/video-studio/test_privacy.py :: 192.168.1.5
+examples/video-studio/test_privacy.py :: 10.0.0.2
+examples/video-studio/test_privacy.py :: 172.20.1.1
+examples/video-studio/test_privacy.py :: 100.100.1.1
